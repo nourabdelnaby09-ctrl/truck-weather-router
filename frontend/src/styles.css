@@ -415,7 +415,12 @@ fieldset button.active { border-color: #2f66d0; background: #edf3fd; color: #235
     transform: none;
     opacity: 1;
     pointer-events: auto;
-    transition: bottom .2s ease;
+    transition: bottom .2s ease, opacity .2s ease, transform .2s ease;
+  }
+  main.mobile-tools-open .weather-toolbar-wrap {
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(12px);
   }
   .weather-toolbar {
     display: grid;
@@ -468,7 +473,12 @@ fieldset button.active { border-color: #2f66d0; background: #edf3fd; color: #235
     transform: none;
     opacity: 1;
     pointer-events: auto;
-    transition: bottom .2s ease;
+    transition: bottom .2s ease, opacity .2s ease, transform .2s ease;
+  }
+  main.mobile-tools-open .forecast-control {
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(12px);
   }
   .forecast-control input { min-height: 44px; }
   .forecast-control { padding: 10px 8px 8px; overflow-wrap: anywhere; }
