@@ -404,7 +404,7 @@ fieldset button.active { border-color: #2f66d0; background: #edf3fd; color: #235
   .weather-toolbar-wrap {
     position: fixed;
     top: auto;
-    bottom: calc(env(safe-area-inset-bottom) + 106px + var(--tools-lift));
+    bottom: calc(env(safe-area-inset-bottom) + 112px + var(--tools-lift));
     left: 8px;
     right: 8px;
     width: auto;
@@ -480,15 +480,15 @@ fieldset button.active { border-color: #2f66d0; background: #edf3fd; color: #235
     pointer-events: none;
     transform: translateY(12px);
   }
-  .forecast-control input { min-height: 44px; }
-  .forecast-control { padding: 10px 8px 8px; overflow-wrap: anywhere; }
+  .forecast-control input { min-height: 24px; height: 24px; }
+  .forecast-control { padding: 8px 10px; overflow-wrap: anywhere; }
   .forecast-control > div:first-child { gap: 4px; flex-wrap: wrap; font-size: 11px; }
   .forecast-control > div:first-child > * { min-width: 0; }
-  .forecast-heading { align-items: flex-start; flex-direction: column; }
-  .forecast-status { justify-content: flex-start; }
+  .forecast-heading { align-items: center; flex-direction: row; justify-content: space-between; }
+  .forecast-status { justify-content: flex-end; }
   .forecast-preview-badge { white-space: normal; }
-  .forecast-control .legend { display: grid; grid-template-columns: 1fr; gap: 5px; font-size: 10px; }
-  .apply-forecast { min-height: 44px; margin-top: 8px; }
+  .forecast-control .legend { display: none; }
+  .apply-forecast { min-height: 36px; height: 36px; margin-top: 4px; font-size: 12px; }
   form { width: 100%; min-width: 0; grid-template-columns: minmax(0, 1fr); gap: 8px; }
   form > label { width: 100%; min-width: 0; }
   label, legend { font-size: 11px; line-height: 1.25; overflow-wrap: anywhere; }
@@ -552,9 +552,9 @@ fieldset button.active { border-color: #2f66d0; background: #edf3fd; color: #235
   .route-badges { flex-wrap: wrap; justify-content: flex-end; }
   .metrics { flex-wrap: wrap; gap: 8px 16px; }
   .risk-summary { gap: 10px 6px; }
-  .forecast-control { padding: 10px 11px 9px; }
+  .forecast-control { padding: 8px 10px; }
   .forecast-control > div:first-child { font-size: 11px; }
-  .forecast-control input { min-height: 32px; }
+  .forecast-control input { min-height: 24px; height: 24px; }
   .legend {
     display: grid;
     grid-template-columns: repeat(3, max-content);
