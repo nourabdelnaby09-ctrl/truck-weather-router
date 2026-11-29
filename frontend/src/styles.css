@@ -485,7 +485,7 @@ fieldset button.active { border-color: #2f66d0; background: #edf3fd; color: #235
   .forecast-control > div:first-child { gap: 4px; flex-wrap: wrap; font-size: 11px; }
   .forecast-control > div:first-child > * { min-width: 0; }
   .forecast-heading { align-items: center; flex-direction: row; justify-content: space-between; }
-  .forecast-status { justify-content: flex-end; }
+  .forecast-status { display: none; }
   .forecast-preview-badge { white-space: normal; }
   .forecast-control .legend { display: none; }
   .apply-forecast { min-height: 36px; height: 36px; margin-top: 4px; font-size: 12px; }
