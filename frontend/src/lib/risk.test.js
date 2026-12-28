@@ -120,4 +120,19 @@ describe("ranking", () => {
     expect(ranked.filter((r) => r.recommended)).toHaveLength(1);
     expect(ranked[0].id).toBe(2);
   });
+
+  it("gives only the recommended route a ranking reason and compares the rest", () => {
+    const ranked = rankRoutes([
+      route(1, [cp(0, "Low"), cp(100, "Low")], 100, 3600),
+      route(2, [cp(0, "Low"), cp(100, "Low")], 100, 4380),
+    ], 20000);
+    expect(ranked[0].reason).toContain("Shortest travel time");
+    expect(ranked[1].reason).toContain("13 min slower");
+  });
+
+  it("never treats missing weather as safe", () => {
+    expect(classifyCondition(null, 0, 0, 20000)).toBe("Unknown");
+    expect(classifyCondition(10, undefined, 0, 20000)).toBe("Unknown");
+    expect(RISK_ORDER.Unknown).toBeGreaterThan(RISK_ORDER.Moderate);
+  });
 });
