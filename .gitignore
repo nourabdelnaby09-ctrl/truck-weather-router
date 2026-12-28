@@ -10,3 +10,4 @@ frontend/dist/
 coverage/
 .pytest_cache/
 .DS_Store
+react_jsx-dev-runtime.js

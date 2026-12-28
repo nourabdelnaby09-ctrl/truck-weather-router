@@ -1,5 +1,7 @@
 # Weather-Aware Truck Routing
 
+[![Tests](https://github.com/nourabdelnaby09-ctrl/truck-weather-router/actions/workflows/tests.yml/badge.svg)](https://github.com/nourabdelnaby09-ctrl/truck-weather-router/actions/workflows/tests.yml)
+
 A React + Django decision tool that compares up to three genuinely different driving routes and recommends the one with the lowest weather risk for a given load and departure time.
 
 ## Links
