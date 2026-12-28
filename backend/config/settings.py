@@ -54,5 +54,6 @@ CACHES = {
         "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
         "LOCATION": "weather-forecast-cache",
         "TIMEOUT": 60 * 60,
+        "MAX_ENTRIES": 20000,
     }
 }

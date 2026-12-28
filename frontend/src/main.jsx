@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import L from "leaflet";
 import { MapContainer, TileLayer, Polyline, CircleMarker, Popup, Tooltip, useMap } from "react-leaflet";
 import "leaflet/dist/leaflet.css";
-import { rankRoutes, withRisk } from "./lib/risk.js";
+import { RISK_LEVELS, rankRoutes, scoreRoute } from "./lib/risk.js";
 import { toLeafletPositions } from "./lib/geometry.js";
 import "./styles.css";
 
@@ -13,16 +13,12 @@ const API_URL = /^https?:\/\//.test(configuredApiUrl) ? configuredApiUrl : `http
 const RISK_COLORS = {
   Low: "#22a06b",
   Moderate: "#f5bd32",
+  Unknown: "#8a96a8",
   High: "#ed8936",
   Severe: "#dc3545",
   "No Travel": "#7a1f25",
 };
-const WIND_DEMO_POINT = {
-  lat: 41.14,
-  lon: -104.82,
-  place: "Cheyenne, Wyoming",
-  wind: 55,
-};
+
 let radarTimestampCache = null;
 let radarTimestampRequest = null;
 
@@ -47,6 +43,15 @@ function fetchRadarTimestamp() {
   return radarTimestampCache ? Promise.resolve(radarTimestampCache) : radarTimestampRequest;
 }
 
+function simplifyGeometry(geometry, maxPoints = 120) {
+  if (geometry.length <= maxPoints) return geometry;
+  const step = (geometry.length - 1) / (maxPoints - 1);
+  const indices = new Set();
+  for (let i = 0; i < maxPoints; i += 1) indices.add(Math.round(i * step));
+  indices.add(geometry.length - 1);
+  return [...indices].sort((a, b) => a - b).map((i) => geometry[i]);
+}
+
 function formatCheckpointLabels(point, mapLayers) {
   const labels = [];
   if (mapLayers.temp && Number.isFinite(point.temperature)) {
@@ -62,14 +67,15 @@ function formatCheckpointLabels(point, mapLayers) {
     labels.push(`${Number(point.snow).toFixed(2)} in/hr snow`);
   }
   if (mapLayers.elevation && Number.isFinite(point.elevation)) {
-    labels.push(`${Math.round(point.elevation)} m`);
+    labels.push(`${Math.round(point.elevation * 3.28084)} ft`);
   }
   return labels;
 }
 
 function formatDuration(seconds) {
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.round((seconds % 3600) / 60);
+  const totalMinutes = Math.round(seconds / 60);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
   return `${hours ? `${hours}h ` : ""}${minutes}m`;
 }
 
@@ -78,32 +84,29 @@ function formatLocalDateTime(date) {
   return localDate.toISOString().slice(0, 16);
 }
 
+function formatArrival(value, multiDay) {
+  return new Date(value).toLocaleString([], multiDay
+    ? { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }
+    : { hour: "2-digit", minute: "2-digit" });
+}
+
 function FitRoutes({ routes, origin, destination }) {
   const map = useMap();
+  const points = useMemo(() => [
+    ...(origin ? [[origin.lat, origin.lon]] : []),
+    ...(destination ? [[destination.lat, destination.lon]] : []),
+    ...routes.flatMap((route) => toLeafletPositions(route.geometry)),
+  ], [routes, origin, destination]);
+
   useEffect(() => {
-    const points = [
-      ...(origin ? [[origin.lat, origin.lon]] : []),
-      ...(destination ? [[destination.lat, destination.lon]] : []),
-      ...routes.flatMap((route) => toLeafletPositions(route.geometry)),
-    ];
-    if (points.length) {
-      map.fitBounds(points, { padding: [35, 35] });
-    }
-  }, [map, routes, origin, destination]);
+    if (points.length) map.fitBounds(points, { padding: [35, 35] });
+  }, [map, points]);
   return null;
 }
 
-function WindDemoFocus({ active }) {
-  const map = useMap();
-  useEffect(() => {
-    if (active) {
-      map.flyTo([WIND_DEMO_POINT.lat, WIND_DEMO_POINT.lon], 7);
-    }
-  }, [active, map]);
-  return null;
-}
-
-function CorridorHeatLayer({ cells }) {
+// Smooth corridor surface: overlapping radial gradients sized from the real
+// grid spacing at the current zoom, redrawn on pan/zoom/resize.
+function CorridorHeatLayer({ cells, hour }) {
   const map = useMap();
 
   useEffect(() => {
@@ -114,33 +117,42 @@ function CorridorHeatLayer({ cells }) {
       map.getPane(paneName).style.zIndex = 350;
     }
     const canvas = L.DomUtil.create("canvas", "corridor-heat-layer");
-    const size = map.getSize();
-    canvas.width = size.x;
-    canvas.height = size.y;
     map.getPane(paneName).appendChild(canvas);
 
     let frame = 0;
     const draw = () => {
       frame = 0;
+      const size = map.getSize();
+      canvas.width = size.x;
+      canvas.height = size.y;
       const context = canvas.getContext("2d");
       context.clearRect(0, 0, canvas.width, canvas.height);
       L.DomUtil.setPosition(canvas, map.containerPointToLayerPoint([0, 0]));
-      const radius = Math.max(7, Math.min(28, 22 - map.getZoom()));
-      context.globalAlpha = 0.42;
-      // One path per risk color: fewer canvas state changes per redraw.
-      Object.keys(RISK_COLORS).forEach((level) => {
-        const group = cells.filter((cell) => cell.risk === level);
-        if (!group.length) return;
-        context.fillStyle = RISK_COLORS[level];
+
+      // Derive the cell size in screen pixels from the first two cells so the
+      // blended circles join into a continuous surface at every zoom level.
+      let spacing = 26;
+      if (cells.length > 1) {
+        const a = map.latLngToContainerPoint([cells[0].lat, cells[0].lon]);
+        const b = map.latLngToContainerPoint([cells[1].lat, cells[1].lon]);
+        spacing = Math.max(10, Math.hypot(b.x - a.x, b.y - a.y));
+      }
+      const radius = Math.max(12, Math.min(70, spacing * 1.15));
+
+      cells.forEach((cell) => {
+        const level = RISK_LEVELS[cell.risks[hour]];
+        if (!level || level === "Low") return;
+        const point = map.latLngToContainerPoint([cell.lat, cell.lon]);
+        const [r, g, b] = RISK_COLORS[level].slice(1).match(/../g).map((v) => parseInt(v, 16));
+        const gradient = context.createRadialGradient(point.x, point.y, 0, point.x, point.y, radius);
+        gradient.addColorStop(0, `rgba(${r},${g},${b},0.52)`);
+        gradient.addColorStop(0.6, `rgba(${r},${g},${b},0.32)`);
+        gradient.addColorStop(1, `rgba(${r},${g},${b},0)`);
+        context.fillStyle = gradient;
         context.beginPath();
-        group.forEach((cell) => {
-          const point = map.latLngToContainerPoint([cell.lat, cell.lon]);
-          context.moveTo(point.x + radius, point.y);
-          context.arc(point.x, point.y, radius, 0, 2 * Math.PI);
-        });
+        context.arc(point.x, point.y, radius, 0, 2 * Math.PI);
         context.fill();
       });
-      context.globalAlpha = 1;
     };
     const schedule = () => {
       if (!frame) frame = window.requestAnimationFrame(draw);
@@ -153,7 +165,7 @@ function CorridorHeatLayer({ cells }) {
       if (frame) window.cancelAnimationFrame(frame);
       canvas.remove();
     };
-  }, [cells, map]);
+  }, [cells, hour, map]);
 
   return null;
 }
@@ -181,13 +193,13 @@ function LayerIcon({ name }) {
 
 function WeatherToolbar({
   mapLayers,
-  setMapLayers,
+  toggleLayer,
   radarLoading,
   radarError,
   alertCheckpoints,
-  forecastHour,
 }) {
   const chips = [
+    ["weather", "Radar"],
     ["temp", "Temp"],
     ["wind", "Wind"],
     ["rain", "Rain"],
@@ -197,12 +209,6 @@ function WeatherToolbar({
     ["legend", "Legend"],
   ];
 
-  function toggle(key) {
-    setMapLayers((current) => Object.fromEntries(
-      Object.keys(current).map((layer) => [layer, layer === key && !current[layer]]),
-    ));
-  }
-
   return (
     <div className="weather-toolbar-wrap">
       <div className="weather-toolbar" role="toolbar" aria-label="Map weather layers">
@@ -210,21 +216,19 @@ function WeatherToolbar({
           <LayerIcon name="weather" />
           <span>Weather</span>
         </span>
-        {chips.map(([key, label]) => {
-          return (
-            <button
-              type="button"
-              key={key}
-              className={`weather-chip${mapLayers[key] ? " active" : ""}${key === "legend" ? " mobile-only-layer" : ""}`}
-              aria-pressed={mapLayers[key]}
-              onClick={() => toggle(key)}
-            >
-              <LayerIcon name={key} />
-              <span>{label}</span>
-              {key === "alerts" && <span className="alert-count">{alertCheckpoints.length}</span>}
-            </button>
-          );
-        })}
+        {chips.map(([key, label]) => (
+          <button
+            type="button"
+            key={key}
+            className={`weather-chip${mapLayers[key] ? " active" : ""}${key === "legend" ? " mobile-only-layer" : ""}`}
+            aria-pressed={mapLayers[key]}
+            onClick={() => toggleLayer(key)}
+          >
+            <LayerIcon name={key} />
+            <span>{label}</span>
+            {key === "alerts" && <span className="alert-count">{alertCheckpoints.length}</span>}
+          </button>
+        ))}
       </div>
       {radarLoading && <p className="radar-note">Loading radar…</p>}
       {radarError && <p className="radar-note error">{radarError}</p>}
@@ -237,7 +241,7 @@ function WeatherToolbar({
                 <ul>
                   {alertCheckpoints.map((point, index) => (
                     <li key={`${point.distance}-${point.arrival}-${index}`}>
-                      <b>{point.risk}</b> · mi {Number(point.distance).toFixed(1)} · {new Date(point.arrival).toLocaleString()}
+                      <b>{point.risk}</b> · mi {Number(point.distance).toFixed(1)} · {formatArrival(point.arrival, true)}
                     </li>
                   ))}
                 </ul>
@@ -257,7 +261,6 @@ function WeatherToolbar({
           )}
         </div>
       )}
-      <span className="sr-only">Forecast offset: {forecastHour} hours</span>
     </div>
   );
 }
@@ -296,15 +299,11 @@ function App() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [forecastHour, setForecastHour] = useState(0);
-  const [appliedHour, setAppliedHour] = useState(0);
-  const [forecastAppliedAnnouncement, setForecastAppliedAnnouncement] = useState("");
-  const [forecastRoutes, setForecastRoutes] = useState(null);
-  const [forecastError, setForecastError] = useState("");
-  const [forecastLoading, setForecastLoading] = useState(false);
-  const [corridorCells, setCorridorCells] = useState([]);
+  const [corridorGrid, setCorridorGrid] = useState([]);
+  const [corridorError, setCorridorError] = useState("");
   const [corridorLoading, setCorridorLoading] = useState(false);
+  const [lockedDeparture, setLockedDeparture] = useState("");
   const corridorCache = useRef(new Map());
-  const [windDemo, setWindDemo] = useState(false);
   const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
   const drawerRef = useRef(null);
   const [toolsScrollTop, setToolsScrollTop] = useState(0);
@@ -319,11 +318,16 @@ function App() {
     legend: false,
   });
   const [radarTimestamp, setRadarTimestamp] = useState(radarTimestampCache);
-  const [radarLoading, setRadarLoading] = useState(!radarTimestampCache);
+  const [radarLoading, setRadarLoading] = useState(false);
   const [radarError, setRadarError] = useState("");
   const previewTime = new Date(
-    new Date(form.departure).getTime() + forecastHour * 3600000,
+    new Date(lockedDeparture || form.departure).getTime() + forecastHour * 3600000,
   ).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+  // Wake a sleeping free-tier API container before the user's first click.
+  useEffect(() => {
+    fetch(`${API_URL}/`).catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!mobileToolsOpen) return undefined;
@@ -334,92 +338,42 @@ function App() {
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [mobileToolsOpen]);
 
-  useEffect(() => {
-    let active = true;
-    fetchRadarTimestamp()
-      .then((timestamp) => {
-        if (active) setRadarTimestamp(timestamp);
-      })
-      .catch(() => {
-        if (active) {
-          setRadarError("Radar unavailable");
-          setMapLayers((current) => ({ ...current, weather: false }));
-        }
-      })
-      .finally(() => {
-        if (active) setRadarLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!data || appliedHour === 0) {
-      setForecastRoutes(null);
-      setForecastError("");
-      setForecastLoading(false);
-      return;
+  function toggleLayer(key) {
+    if (key === "weather" && !mapLayers.weather && !radarTimestamp) {
+      setRadarLoading(true);
+      setRadarError("");
+      fetchRadarTimestamp()
+        .then((timestamp) => setRadarTimestamp(timestamp))
+        .catch(() => setRadarError("Radar unavailable"))
+        .finally(() => setRadarLoading(false));
     }
-
-    const controller = new AbortController();
-    const timer = window.setTimeout(async () => {
-      setForecastLoading(true);
-      setForecastError("");
-      try {
-        const response = await fetch(`${API_URL}/api/heatmap/`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          signal: controller.signal,
-          body: JSON.stringify({
-            forecastHour: appliedHour,
-            loadWeight: form.loadWeight,
-            routes: activeRoutes.map((route) => ({
-              id: route.id,
-              checkpoints: route.checkpoints.map(({ lat, lon, arrival, distance, progress }) => ({
-                lat, lon, arrival, distance, progress,
-              })),
-            })),
-          }),
-        });
-        const payload = await response.json();
-        if (!response.ok) throw new Error(payload.error || "Unable to load forecast");
-        setForecastRoutes(payload.routes);
-      } catch (err) {
-        if (err.name !== "AbortError") setForecastError(err.message);
-      } finally {
-        if (!controller.signal.aborted) setForecastLoading(false);
-      }
-    }, 100);
-
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [data, appliedHour, form.loadWeight]);
+    setMapLayers((current) => ({ ...current, [key]: !current[key] }));
+  }
 
   async function submit(event) {
     event.preventDefault();
     setLoading(true);
     setError("");
     try {
+      const departureIso = new Date(form.departure).toISOString();
       const response = await fetch(`${API_URL}/api/plan-route/`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...form, departure: new Date(form.departure).toISOString() }),
+        body: JSON.stringify({ ...form, departure: departureIso }),
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || "Unable to plan route");
       setData(payload);
       setSelectedRouteId(payload.routes.find((route) => route.recommended)?.id ?? payload.routes[0]?.id ?? null);
       setForecastHour(0);
-      setAppliedHour(0);
-      setForecastAppliedAnnouncement("");
-      setForecastRoutes(null);
+      setLockedDeparture(departureIso);
       corridorCache.current.clear();
-      setCorridorCells([]);
+      setCorridorGrid([]);
+      setCorridorError("");
     } catch (err) {
-      setError(err.message);
+      setError(err instanceof TypeError
+        ? "Starting the server, please wait a moment and try again."
+        : err.message);
     } finally {
       setLoading(false);
     }
@@ -429,76 +383,83 @@ function App() {
     setForm((current) => ({ ...current, [field]: value }));
   }
 
-  // Single source of truth: all risk levels and ranking come from src/lib/risk.js.
+  const loadWeight = Number(form.loadWeight) || 0;
+  const riskLevels = data?.riskLevels || RISK_LEVELS;
+
+  // Ranking uses the departure-time weather (the spec's recommendation), while
+  // displayed checkpoints and metrics follow the slider via hourlyRisk.
   const activeRoutes = useMemo(
-    () => rankRoutes(data?.routes || [], Number(form.loadWeight) || 0),
-    [data, form.loadWeight],
+    () => rankRoutes(data?.routes || [], loadWeight),
+    [data, loadWeight],
   );
-  const displayedRoutes = activeRoutes.map((route) => {
-    const forecastRoute = forecastRoutes?.find((item) => item.id === route.id);
-    return forecastRoute
-      ? { ...route, checkpoints: withRisk(forecastRoute.checkpoints, Number(form.loadWeight) || 0) }
-      : route;
-  });
-  const selectedRoute = displayedRoutes.find((route) => route.id === selectedRouteId)
-    || displayedRoutes.find((route) => route.recommended)
-    || displayedRoutes[0];
+  const displayedRoutes = useMemo(() => activeRoutes.map((route) => {
+    const checkpoints = route.checkpoints.map((point) => {
+      const code = point.hourlyRisk?.[forecastHour];
+      return code === undefined
+        ? point
+        : { ...point, risk: riskLevels[code] || "Unknown" };
+    });
+    return scoreRoute({ ...route, checkpoints }, loadWeight);
+  }), [activeRoutes, forecastHour, riskLevels, loadWeight]);
+  const selectedRoute = useMemo(
+    () => displayedRoutes.find((route) => route.id === selectedRouteId)
+      || displayedRoutes.find((route) => route.recommended)
+      || displayedRoutes[0],
+    [displayedRoutes, selectedRouteId],
+  );
   const alertCheckpoints = selectedRoute?.checkpoints.filter(
     (point) => point.risk === "Severe" || point.risk === "No Travel",
   ) || [];
+  const multiDay = Boolean(data && new Date(data.routes[0]?.eta) - new Date(lockedDeparture) > 86400000);
 
-  // Corridor grid: debounce 100ms, cache by (cell batch, hour), prefetch ±1 hour.
+  // Load all 49 hourly corridor grids once per selected route/comparison.
+  // Moving the slider only changes the hour drawn, with no network request.
   useEffect(() => {
-    if (!selectedRoute || appliedHour === 0) {
-      setCorridorCells([]);
-      setCorridorLoading(false);
+    if (!selectedRoute || !lockedDeparture) {
+      setCorridorGrid([]);
       return undefined;
     }
     const controller = new AbortController();
-    const cacheKey = (hour) => `${selectedRoute.id}:${form.loadWeight}:${form.departure}:${hour}`;
-    const hours = [appliedHour - 1, appliedHour, appliedHour + 1]
-      .filter((hour) => hour >= 0 && hour <= 48);
-    const missing = hours.filter((hour) => !corridorCache.current.has(cacheKey(hour)));
-
+    const cacheKey = `${selectedRoute.id}:${loadWeight}:${lockedDeparture}`;
+    const cached = corridorCache.current.get(cacheKey);
+    if (cached) {
+      setCorridorGrid(cached);
+      setCorridorError("");
+      setCorridorLoading(false);
+      return () => controller.abort();
+    }
+    setCorridorLoading(true);
+    setCorridorError("");
     const timer = window.setTimeout(async () => {
-      setCorridorLoading(true);
       try {
-        await Promise.all(missing.map(async (hour) => {
-          const response = await fetch(`${API_URL}/api/corridor/`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            signal: controller.signal,
-            body: JSON.stringify({
-              forecastHour: hour,
-              loadWeight: Number(form.loadWeight) || 0,
-              departure: new Date(form.departure).toISOString(),
-              geometry: selectedRoute.geometry,
-            }),
-          });
-          if (!response.ok) return;
-          const payload = await response.json();
-          corridorCache.current.set(cacheKey(hour), payload.cells);
-        }));
-        if (!controller.signal.aborted) {
-          setCorridorCells(corridorCache.current.get(cacheKey(appliedHour)) || []);
-        }
+        const response = await fetch(`${API_URL}/api/corridor/`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            loadWeight,
+            departure: lockedDeparture,
+            geometry: simplifyGeometry(selectedRoute.geometry),
+          }),
+        });
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.error || "Unable to load forecast corridor");
+        corridorCache.current.set(cacheKey, payload.cells);
+        if (!controller.signal.aborted) setCorridorGrid(payload.cells);
       } catch (err) {
-        if (err.name !== "AbortError") setCorridorCells([]);
+        if (err.name !== "AbortError") {
+          setCorridorGrid([]);
+          setCorridorError(err.message);
+        }
       } finally {
         if (!controller.signal.aborted) setCorridorLoading(false);
       }
     }, 100);
-
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [selectedRoute, appliedHour, form.loadWeight, form.departure]);
-
-  function applyForecast() {
-    setAppliedHour(forecastHour);
-    setForecastAppliedAnnouncement(`Forecast applied at ${previewTime}`);
-  }
+  }, [selectedRoute?.id, loadWeight, lockedDeparture]);
 
   return (
     <main
@@ -567,21 +528,13 @@ function App() {
             <button className="primary" type="submit" disabled={loading}>
               {loading ? "Analyzing routes…" : "Compare routes"}
             </button>
-            <button
-              className="demo-button"
-              type="button"
-              aria-pressed={windDemo}
-              onClick={() => setWindDemo((active) => !active)}
-            >
-              {windDemo ? "Hide No-Travel demo" : "Preview No-Travel demo"}
-            </button>
-            <p className="demo-note">Simulated 55 mph wind at Cheyenne, Wyoming; not a live forecast.</p>
             {error && <p className="error">{error}</p>}
           </form>
 
           {activeRoutes.length > 0 && (
             <div className="route-list">
-              {activeRoutes.map((route) => (
+              {data?.routeCountNote && <p className="demo-note">{data.routeCountNote}</p>}
+              {displayedRoutes.map((route) => (
                 <button
                   type="button"
                   key={route.id}
@@ -599,7 +552,7 @@ function App() {
                   <div className="metrics">
                     <span><b>{route.distanceMiles}</b> mi</span>
                     <span><b>{formatDuration(route.durationSeconds)}</b> drive</span>
-                    <span>Arrive <b>{new Date(route.eta).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</b></span>
+                    <span>Arrive <b>{formatArrival(route.eta, multiDay)}</b></span>
                   </div>
                   <p className="road-summary">{route.roadSummary}</p>
                   <div className="risk-summary">
@@ -618,7 +571,6 @@ function App() {
         <section className="map-panel">
           <MapContainer center={[41.8781, -87.6298]} zoom={7} scrollWheelZoom>
             <TileLayer attribution="&copy; OpenStreetMap" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
-            <WindDemoFocus active={windDemo} />
             {mapLayers.weather && radarTimestamp && (
               <TileLayer
                 url={`https://tilecache.rainviewer.com/v2/radar/${radarTimestamp}/256/{z}/{x}/{y}/2/1_1.png`}
@@ -637,7 +589,7 @@ function App() {
                 onSelect={setSelectedRouteId}
               />
             ))}
-            <CorridorHeatLayer cells={corridorCells} />
+            <CorridorHeatLayer cells={corridorGrid} hour={forecastHour} />
             {selectedRoute?.checkpoints.map((point, index) => (
               <CircleMarker
                 key={`${selectedRoute.id}-${index}`}
@@ -645,7 +597,7 @@ function App() {
                 radius={7}
                 pathOptions={{
                   color: point.temperature <= 2 && (point.rain > 0 || point.snow > 0) ? "#f28c28" : "#fff",
-                  fillColor: RISK_COLORS[point.risk],
+                  fillColor: RISK_COLORS[point.risk] || RISK_COLORS.Unknown,
                   fillOpacity: 0.9,
                   weight: point.temperature <= 2 && (point.rain > 0 || point.snow > 0) ? 3 : 2,
                 }}
@@ -657,44 +609,25 @@ function App() {
                 )}
                 <Popup>
                   <strong>{point.risk}</strong><br />
-                  ETA: {new Date(point.arrival).toLocaleString()}<br />
-                  Wind: {Math.round(point.wind)} mph · Rain: {point.rain} in/hr · Snow: {point.snow} in/hr
+                  ETA: {formatArrival(point.arrival, true)}<br />
+                  Wind: {point.wind == null ? "Unknown" : `${Math.round(point.wind)} mph`} ·
+                  Rain: {point.rain ?? "Unknown"} in/hr · Snow: {point.snow ?? "Unknown"} in/hr
                 </Popup>
               </CircleMarker>
             ))}
-            {windDemo && (
-              <CircleMarker
-                center={[WIND_DEMO_POINT.lat, WIND_DEMO_POINT.lon]}
-                radius={12}
-                pathOptions={{
-                  color: "#7a1f25",
-                  fillColor: RISK_COLORS["No Travel"],
-                  fillOpacity: 1,
-                  weight: 4,
-                }}
-              >
-                <Tooltip permanent direction="top" offset={[0, -10]} className="demo-marker-label">
-                  DEMO · NO TRAVEL
-                </Tooltip>
-                <Popup>
-                  <strong>SIMULATED DEMO — NOT LIVE WEATHER</strong><br />
-                  {WIND_DEMO_POINT.place}<br />
-                  Wind: {WIND_DEMO_POINT.wind} mph<br />
-                  Risk: No Travel
-                </Popup>
-              </CircleMarker>
-            )}
           </MapContainer>
           {activeRoutes.length > 0 && (
             <div className="forecast-control">
               <div className="forecast-heading">
                 <span>Forecast corridor · +{forecastHour} hr ({previewTime})</span>
                 <div className="forecast-status">
-                  {forecastHour !== appliedHour ? (
-                    <span className="forecast-preview-badge">Preview — not applied</span>
-                  ) : (
-                    <b>{forecastLoading || corridorLoading ? "Updating…" : `Applied +${appliedHour} hr`}</b>
-                  )}
+                  <b>
+                    {corridorLoading
+                      ? "Loading 48 hours…"
+                      : corridorError
+                        ? "Forecast unavailable"
+                        : `All 48 hours · +${forecastHour} hr`}
+                  </b>
                 </div>
               </div>
               <input
@@ -706,17 +639,7 @@ function App() {
                 value={forecastHour}
                 onChange={(e) => setForecastHour(Number(e.target.value))}
               />
-              <button
-                className="apply-forecast"
-                type="button"
-                aria-label={`Apply forecast at ${previewTime}`}
-                disabled={forecastHour === appliedHour}
-                onClick={applyForecast}
-              >
-                {forecastHour === appliedHour ? `Applied +${appliedHour} hr` : "Apply forecast"}
-              </button>
-              <span className="sr-only" role="status" aria-live="polite">{forecastAppliedAnnouncement}</span>
-              {forecastError && <p className="error">{forecastError}</p>}
+              {corridorError && <p className="error">{corridorError}</p>}
               <div className="legend">
                 {Object.entries(RISK_COLORS).map(([label, color]) => (
                   <span key={label}><i style={{ background: color }} />{label}</span>
@@ -728,11 +651,10 @@ function App() {
       </section>
       <WeatherToolbar
         mapLayers={mapLayers}
-        setMapLayers={setMapLayers}
+        toggleLayer={toggleLayer}
         radarLoading={radarLoading}
         radarError={radarError}
         alertCheckpoints={alertCheckpoints}
-        forecastHour={forecastHour}
       />
     </main>
   );

@@ -1,13 +1,16 @@
-// Pure risk and ranking logic. No React imports. Single source of truth for
-// checkpoint risk classification and route recommendation.
+// Pure risk and ranking logic. No React imports. Mirrors backend/routing/services.py.
 
-export const RISK_ORDER = Object.freeze({
-  Low: 1,
-  Moderate: 2,
-  High: 3,
-  Severe: 4,
-  "No Travel": 5,
-});
+export const RISK_LEVELS = Object.freeze([
+  "Low", "Moderate", "Unknown", "High", "Severe", "No Travel",
+]);
+
+export const RISK_CODES = Object.freeze(
+  Object.fromEntries(RISK_LEVELS.map((level, index) => [level, index])),
+);
+
+export const RISK_ORDER = Object.freeze(
+  Object.fromEntries(RISK_LEVELS.map((level, index) => [level, index + 1])),
+);
 
 // Named constant table mirroring the assessment spec exactly.
 // Ranges are [min, max) except the final band, which is unbounded.
@@ -60,6 +63,9 @@ export function windLevel(windMph, loadLbs) {
 }
 
 export function classifyCondition(windMph, rainInHr, snowInHr, loadLbs) {
+  if ([windMph, rainInHr, snowInHr].some((v) => v === null || v === undefined || !Number.isFinite(Number(v)))) {
+    return "Unknown";
+  }
   return worstLevel([
     windLevel(windMph, loadLbs),
     baseLevel(rainInHr, RISK_THRESHOLDS.rainInHr),
@@ -71,12 +77,7 @@ export function classifyCondition(windMph, rainInHr, snowInHr, loadLbs) {
 export function withRisk(checkpoints, loadLbs) {
   return checkpoints.map((point) => ({
     ...point,
-    risk: classifyCondition(
-      Number(point.wind) || 0,
-      Number(point.rain) || 0,
-      Number(point.snow) || 0,
-      Number(loadLbs) || 0,
-    ),
+    risk: classifyCondition(point.wind, point.rain, point.snow, loadLbs),
   }));
 }
 
@@ -118,20 +119,20 @@ export function scoreRoute(route, loadLbs) {
 
 // Lexicographic ranking in the exact spec order. No composite score.
 export function rankRoutes(routes, loadLbs) {
-  return routes
-    .map((route) => scoreRoute(route, loadLbs))
-    .sort((a, b) => (
-      a.severeMiles - b.severeMiles
-      || a.highMiles - b.highMiles
-      || a.averageRisk - b.averageRisk
-      || a.durationSeconds - b.durationSeconds
-    ))
-    .map((route, index) => ({
-      ...route,
-      recommended: index === 0,
-      rank: index + 1,
-      reason: rankingReason(route),
-    }));
+  const scored = routes.map((route) => scoreRoute(route, loadLbs));
+  const sorted = scored.sort((a, b) => (
+    a.severeMiles - b.severeMiles
+    || a.highMiles - b.highMiles
+    || a.averageRisk - b.averageRisk
+    || a.durationSeconds - b.durationSeconds
+  ));
+  const best = sorted[0];
+  return sorted.map((route, index) => ({
+    ...route,
+    recommended: index === 0,
+    rank: index + 1,
+    reason: index === 0 ? rankingReason(route) : compareWithBest(route, best),
+  }));
 }
 
 function rankingReason(route) {
@@ -139,4 +140,15 @@ function rankingReason(route) {
   if (route.highMiles > 0) return `Fewest high-risk miles (${route.highMiles} mi)`;
   if (route.averageRisk > 1) return `Lowest average risk (${route.averageRisk})`;
   return `Shortest travel time (${Math.round(route.durationSeconds / 60)} min)`;
+}
+
+function compareWithBest(route, best) {
+  if (!best) return "";
+  const severeDiff = Number((route.severeMiles - best.severeMiles).toFixed(1));
+  if (severeDiff > 0) return `+${severeDiff} severe mi vs recommended`;
+  const highDiff = Number((route.highMiles - best.highMiles).toFixed(1));
+  if (highDiff > 0) return `+${highDiff} high-risk mi vs recommended`;
+  const minutes = Math.round((route.durationSeconds - best.durationSeconds) / 60);
+  if (minutes > 0) return `${minutes} min slower than recommended`;
+  return "Not recommended";
 }
