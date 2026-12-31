@@ -6,8 +6,10 @@ A React + Django decision tool that compares up to three genuinely different dri
 
 ## Links
 
+- **Live app:** https://truck-weather-frontend-production.up.railway.app
+- **Live API:** https://truck-weather-api-production.up.railway.app (`GET /` → `{"status":"ok"}`)
 - **Source:** https://github.com/nourabdelnaby09-ctrl/truck-weather-router
-- **Deployment guide:** [DEPLOY_CLOUDFLARE.md](DEPLOY_CLOUDFLARE.md)
+- **Alternative deployment guide:** [DEPLOY_CLOUDFLARE.md](DEPLOY_CLOUDFLARE.md)
 
 ---
 
@@ -19,7 +21,7 @@ Browser (React + Vite)
   ├─ form: origin, destination, departure, load, interval (10/25/50)
   │
   ├─ POST /api/plan-route/  ─────────┐
-  └─ POST /api/corridor/   ──────────┤
+  └─ POST /api/geocode/    ──────────┤
                                      ▼
                           Django (plain views + routing/services.py)
                                      │
@@ -44,6 +46,7 @@ Browser (React + Vite)
 | Spec requirement | Where it lives |
 |---|---|
 | Four on-screen inputs + 10/25/50 interval selector | `frontend/src/main.jsx` form state and fieldset; default 25 |
+| Guided origin/destination picker | state strip (50 states + DC) with a search box in `frontend/src/main.jsx`; search resolves any US place through `POST /api/geocode/` |
 | Up to 3 genuinely different route options | `backend/routing/views.py` → `_fetch_routes()` + `select_distinct_routes()` (geometry overlap ≤ 70%, duration ≤ 1.6× fastest); reports `routeCountNote` if fewer exist |
 | Checkpoints every 10/25/50 mi, origin + destination always included | `interpolate_geometry()` in `backend/routing/services.py` |
 | ETA per checkpoint from router duration | `arrival = departure + duration × progress` in `plan_route()` |
@@ -52,9 +55,9 @@ Browser (React + Vite)
 | Load rules (escalation only) | `windLevel()` in `risk.js`; wind branch of `classify_condition()` in `services.py` |
 | Worst-of-three classification | `worstLevel()` in `risk.js`; `max(..., key=RISK_ORDER)` in `services.py` |
 | Ranking: Severe → High → weighted avg risk → time | `rankRoutes()` in `risk.js`; `results.sort(...)` in `views.py` |
-| 0–48h slider, instant switching | `plan_route()` returns `hourlyRisk[49]` per checkpoint and `/api/corridor/` returns all 49 hourly risk grids in one request; slider switches from local data with no Apply button |
+| 0–48h slider, instant switching | `plan_route()` returns `hourlyRisk[49]` per checkpoint **and** `corridor.cells[]` with all 49 hourly risk grids for every route, in the same response; the slider switches from local data with no Apply button and no second request |
 | Corridor grid within ~25 mi, smooth canvas heatmap | `/api/corridor/` + `corridor_cells()` (adaptive step, never truncates northern cells); `CorridorHeatLayer` draws zoom-scaled blended gradients |
-| Loading/error states | `loading`, `error`, `corridorLoading`, `corridorError`, `radarLoading/Error` |
+| Loading/error states | `loading`, `error`, `radarLoading/Error` (the corridor arrives with the comparison, so it has no loading state) |
 
 Tests: `npm test` (vitest, `src/lib/*.test.js`) and `python backend/manage.py test routing` (Django).
 
@@ -65,8 +68,9 @@ Tests: `npm test` (vitest, `src/lib/*.test.js`) and `python backend/manage.py te
 - **Severe miles include No Travel miles.** The spec says both count as Severe; `noTravelMiles` is still returned for context but is not a separate ranking key.
 - **Average risk is weighted by segment miles** (risk level number × segment length ÷ total measured miles), not a mean of checkpoints.
 - A checkpoint's risk applies to the segment **from that checkpoint to the next one**; the final checkpoint covers the remaining distance to the destination.
-- ETA is derived from the router's **total duration** and linear `progress` along the scaled polyline, then snapped to the nearest forecast hour. Travel times are from OSRM's car profile.
-- Open-Meteo is called with `timezone=UTC`; naive `datetime-local` input is treated as UTC.
+- ETA is derived from the router's **total duration** and linear `progress` along the scaled polyline, then floored to the start of that forecast hour. Travel times are from OSRM's car profile.
+- Open-Meteo is called with `timezone=UTC`. The browser converts the `datetime-local` value from local time to UTC before sending it; a naive timestamp sent straight to the API is treated as UTC.
+- Geocoding is **US-only** (`countrycodes=us`), which is why the picker offers the 50 states + DC. Origin and destination must be different places.
 - **Missing weather is "Unknown"**, never "Low" (ranked above Moderate). It contributes its risk weight to the average but not to Severe or High miles.
 - Full 7-day hourly forecasts are cached **1 hour per rounded coordinate** (LocMemCache, `MAX_ENTRIES=20000`), so all 48 slider hours come from that cache after one batched fetch. Cache is lost on restart.
 - The corridor grid uses a step chosen from 0.25°–1.5° so it stays within 500 cells without cutting off any part of the route; cells are within 25 mi of the simplified route.
@@ -81,18 +85,23 @@ Request:
 ```json
 {"origin":"Chicago, IL","destination":"Detroit, MI","departure":"2026-11-26T08:00:00Z","loadWeight":35000,"intervalMiles":25}
 ```
-Response: `origin`/`destination`, `riskLevels`, `forecastHours: 48`, optional `routeCountNote`, and `routes[]` with `id`, `name`, `roadSummary`, `distanceMiles`, `durationSeconds`, `eta`, `geometry` (GeoJSON coordinate array), `checkpoints[]` (each with `hourlyRisk[49]` codes), `severeMiles`, `highMiles`, `noTravelMiles`, `averageRisk`, `recommended`.
+Response: `origin`/`destination`, `riskLevels`, `forecastHours: 48`, optional `routeCountNote`, and `routes[]` with `id`, `name`, `roadSummary`, `distanceMiles`, `durationSeconds`, `eta`, `geometry` (GeoJSON coordinate array), `checkpoints[]` (each with `hourlyRisk[49]` codes), `corridor` (`{hours, cells: [{lat, lon, risks: [49 codes]}]}` for the 0–48h heat map), `severeMiles`, `highMiles`, `noTravelMiles`, `averageRisk`, `recommended`.
+
+Checkpoint coordinates and every corridor cell are fetched in one batched weather pass, so the heat map and the slider are ready when the comparison appears.
+
+### `POST /api/geocode/`
+Request `{"query": "Chicago"}`; returns `{lat, lon, name}` from Nominatim (US only), or `400` when nothing matches. Used by the state/city picker.
 
 ### `POST /api/heatmap/`
 Shifts each checkpoint's arrival by `forecastHour` (0–48) and returns recomputed risk (batched weather).
 
 ### `POST /api/corridor/`
-Request adds `geometry` and `departure`; returns `{hours: 48, riskLevels, cells: [{lat, lon, risks: [49 codes]}]}` for the smooth canvas heatmap.
+Request adds `geometry` and `departure`; returns `{hours: 48, riskLevels, cells: [{lat, lon, risks: [49 codes]}]}` for one route. The frontend no longer calls it — `plan_route()` already returns the same grids — but the endpoint stays for ad-hoc queries.
 
 ### `GET /`
 Health check (also used to wake a sleeping free-tier container when the page opens).
 
-Error codes: `400` bad input · `404` no routes · `422` trip outside 7-day forecast · `503` weather/routing provider unavailable.
+Error codes: `400` bad input (including no route found and same origin/destination) · `422` trip outside 7-day forecast · `503` weather/routing provider unavailable.
 
 ---
 
@@ -120,7 +129,9 @@ Configuration via env: `DJANGO_SECRET_KEY`, `DJANGO_DEBUG`, `DJANGO_ALLOWED_HOST
 
 ## Deployment
 
-Recommended setup: **Cloudflare Pages** for the React SPA and **Render** for the Django API. See [DEPLOY_CLOUDFLARE.md](DEPLOY_CLOUDFLARE.md) for step-by-step instructions.
+**Live:** both services run on **Railway** — the React SPA at `truck-weather-frontend-production.up.railway.app` (root `frontend/`, `VITE_API_URL` pointing at the API) and the Django API at `truck-weather-api-production.up.railway.app` (root `Dockerfile`, Gunicorn). Both are built from `master`.
+
+A fully documented alternative is **Cloudflare Pages** for the React SPA and **Render** for the Django API; see [DEPLOY_CLOUDFLARE.md](DEPLOY_CLOUDFLARE.md).
 
 | Part | Host | Branch / Root | Build | Env |
 |---|---|---|---|---|

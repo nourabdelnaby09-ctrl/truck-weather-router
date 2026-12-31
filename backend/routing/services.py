@@ -383,19 +383,38 @@ def corridor_cells(geometry, radius_miles=25, limit=500):
     return cells
 
 
+def corridor_cells_for(geometries, radius_miles=25, limit=500):
+    """Corridor cells for several routes, in the same order as the geometries."""
+    return [corridor_cells(geometry, radius_miles=radius_miles, limit=limit) for geometry in geometries]
+
+
+def corridor_grids_from_cells(cells_by_route, departure, load_lbs):
+    """All 49 hourly risk grids per route, from one batched weather fetch for every cell."""
+    forecasts = get_forecasts([cell for cells in cells_by_route for cell in cells])
+    return [
+        [
+            {
+                "lat": cell[0],
+                "lon": cell[1],
+                "risks": hourly_risk_codes(forecasts[round_coord(*cell)], departure, load_lbs),
+            }
+            for cell in cells
+        ]
+        for cells in cells_by_route
+    ]
+
+
+def corridor_risk_grids(geometries, departure, load_lbs, radius_miles=25, limit=500):
+    return corridor_grids_from_cells(
+        corridor_cells_for(geometries, radius_miles=radius_miles, limit=limit),
+        departure,
+        load_lbs,
+    )
+
+
 def corridor_risk_grid(geometry, departure, load_lbs, radius_miles=25, limit=500):
-    """All 49 hourly risk grids for a corridor, from one batched weather fetch per cell."""
-    cells = corridor_cells(geometry, radius_miles=radius_miles, limit=limit)
-    forecasts = get_forecasts(cells)
-    grid = []
-    for cell in cells:
-        hourly = forecasts[round_coord(*cell)]
-        grid.append({
-            "lat": cell[0],
-            "lon": cell[1],
-            "risks": hourly_risk_codes(hourly, departure, load_lbs),
-        })
-    return grid
+    """All 49 hourly risk grids for one corridor."""
+    return corridor_risk_grids([geometry], departure, load_lbs, radius_miles, limit)[0]
 
 
 def geometry_overlap(a, b, samples=80, tolerance_miles=8.0):
