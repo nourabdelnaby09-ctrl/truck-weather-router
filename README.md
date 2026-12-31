@@ -7,8 +7,7 @@ A React + Django decision tool that compares up to three genuinely different dri
 ## Links
 
 - **Source:** https://github.com/nourabdelnaby09-ctrl/truck-weather-router
-- **Deployed API:** https://truck-weather-router-c9820.containers.snapdeploy.app
-- **Deployed frontend:** https://truck-weather-frontend-c9820.containers.snapdeploy.app
+- **Deployment guide:** [DEPLOY_CLOUDFLARE.md](DEPLOY_CLOUDFLARE.md)
 
 ---
 
@@ -121,13 +120,13 @@ Configuration via env: `DJANGO_SECRET_KEY`, `DJANGO_DEBUG`, `DJANGO_ALLOWED_HOST
 
 ## Deployment
 
-Deployed on **SnapDeploy** using two containers:
+Recommended setup: **Cloudflare Pages** for the React SPA and **Render** for the Django API. See [DEPLOY_CLOUDFLARE.md](DEPLOY_CLOUDFLARE.md) for step-by-step instructions.
 
-| Container | Branch | Root directory | Build | Env |
+| Part | Host | Branch / Root | Build | Env |
 |---|---|---|---|---|
-| `truck-weather-router-c9820` (API) | `master` | `/` | root `Dockerfile` → Gunicorn | Django env vars |
-| `truck-weather-frontend-c9820` (SPA) | `frontend-deploy` | `frontend` | `frontend/Dockerfile` → nginx | `VITE_API_URL` |
+| API (Django + Gunicorn) | Render (`render-api.yaml`) | `master` / `/` | `python backend/start.py` | `DJANGO_SECRET_KEY`, `DJANGO_DEBUG`, `DJANGO_ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS` |
+| Frontend (React SPA) | Cloudflare Pages | `master` / `frontend` | `npm ci && npm run build` → `dist` | `VITE_API_URL` |
 
-Free containers go to sleep after inactivity, so the first request after idle can take ~90 seconds to wake. The frontend calls `GET /` on page load to start waking the API and shows a "Starting the server, please wait" message if the first compare fails with a network error. `render.yaml` is also included as an alternative blueprint.
+Free containers go to sleep after inactivity, so the first request after idle can take ~50 seconds to wake. The frontend calls `GET /` on page load to start waking the API and shows a "Starting the server, please wait" message if the first compare fails with a network error. `render.yaml` (both services on Render) and the root/`frontend` Dockerfiles are also included as alternatives.
 
 Rate limits: the OSRM demo server, Nominatim and Open-Meteo are for evaluation traffic and may rate-limit. Set `ROUTING_API_URL` to a production OSRM-compatible service before serving real traffic.
