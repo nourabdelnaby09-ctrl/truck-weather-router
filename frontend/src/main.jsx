@@ -105,6 +105,27 @@ function FitRoutes({ routes, origin, destination }) {
   return null;
 }
 
+// Whole-world bounds (Web Mercator usable latitude range).
+const WORLD_BOUNDS = [[-85, -180], [85, 180]];
+
+// Lets users zoom out until the entire world fits the panel, then stops;
+// toggles an ocean-colored background so letterbox bands blend with the map.
+function WorldZoomLimit() {
+  const map = useMap();
+  useEffect(() => {
+    const apply = () => {
+      const fitZoom = Math.max(0, Math.floor(map.getBoundsZoom(WORLD_BOUNDS)));
+      if (map.getMinZoom() !== fitZoom) map.setMinZoom(fitZoom);
+      const atWorld = map.getZoom() <= fitZoom + 0.01;
+      map.getContainer().classList.toggle("world-zoom", atWorld);
+    };
+    apply();
+    map.on("zoomend resize", apply);
+    return () => map.off("zoomend resize", apply);
+  }, [map]);
+  return null;
+}
+
 // Smooth corridor surface: overlapping radial gradients sized from the real
 // grid spacing at the current zoom, redrawn on pan/zoom/resize.
 function CorridorHeatLayer({ cells, hour }) {
@@ -666,8 +687,19 @@ function App() {
         </aside>
 
         <section className="map-panel">
-          <MapContainer center={[41.8781, -87.6298]} zoom={7} scrollWheelZoom>
-            <TileLayer attribution="&copy; OpenStreetMap" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+          <MapContainer
+            center={[41.8781, -87.6298]}
+            zoom={7}
+            scrollWheelZoom
+            maxBounds={WORLD_BOUNDS}
+            maxBoundsViscosity={1}
+          >
+            <TileLayer
+              attribution="&copy; OpenStreetMap"
+              url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+              noWrap
+            />
+            <WorldZoomLimit />
             {mapLayers.weather && radarTimestamp && (
               <TileLayer
                 url={`https://tilecache.rainviewer.com/v2/radar/${radarTimestamp}/256/{z}/{x}/{y}/2/1_1.png`}

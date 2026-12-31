@@ -828,6 +828,10 @@ fieldset button:hover:not(.active), .demo-button:hover:not(:disabled) {
   }
 }
 
+/* When fully zoomed out, blend the letterbox area with the ocean so the
+   single (noWrap) world map reads as one complete map instead of a strip. */
+.leaflet-container.world-zoom { background: #aadaff; }
+
 /* Progressive, staggered reveal — "appears on its own" */
 @keyframes reveal-fade-up {
   from { opacity: 0; transform: translateY(10px); }
