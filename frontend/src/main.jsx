@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import L from "leaflet";
 import { MapContainer, TileLayer, Polyline, CircleMarker, Popup, Tooltip, useMap } from "react-leaflet";
 import "leaflet/dist/leaflet.css";
-import { RISK_LEVELS, rankRoutes, scoreRoute } from "./lib/risk.js";
+import { RISK_LEVELS, measureRoute, rankRoutes } from "./lib/risk.js";
 import { toLeafletPositions } from "./lib/geometry.js";
 import { REVEAL, staggerDelay } from "./lib/reveal.js";
 import "./styles.css";
@@ -19,6 +19,17 @@ const RISK_COLORS = {
   Severe: "#dc3545",
   "No Travel": "#7a1f25",
 };
+
+const US_STATES = [
+  "Alabama", "Alaska", "Arizona", "Arkansas", "California", "Colorado", "Connecticut",
+  "Delaware", "District of Columbia", "Florida", "Georgia", "Hawaii", "Idaho", "Illinois",
+  "Indiana", "Iowa", "Kansas", "Kentucky", "Louisiana", "Maine", "Maryland", "Massachusetts",
+  "Michigan", "Minnesota", "Mississippi", "Missouri", "Montana", "Nebraska", "Nevada",
+  "New Hampshire", "New Jersey", "New Mexico", "New York", "North Carolina", "North Dakota",
+  "Ohio", "Oklahoma", "Oregon", "Pennsylvania", "Rhode Island", "South Carolina",
+  "South Dakota", "Tennessee", "Texas", "Utah", "Vermont", "Virginia", "Washington",
+  "West Virginia", "Wisconsin", "Wyoming",
+];
 
 let radarTimestampCache = null;
 let radarTimestampRequest = null;
@@ -42,15 +53,6 @@ function fetchRadarTimestamp() {
       });
   }
   return radarTimestampCache ? Promise.resolve(radarTimestampCache) : radarTimestampRequest;
-}
-
-function simplifyGeometry(geometry, maxPoints = 120) {
-  if (geometry.length <= maxPoints) return geometry;
-  const step = (geometry.length - 1) / (maxPoints - 1);
-  const indices = new Set();
-  for (let i = 0; i < maxPoints; i += 1) indices.add(Math.round(i * step));
-  indices.add(geometry.length - 1);
-  return [...indices].sort((a, b) => a - b).map((i) => geometry[i]);
 }
 
 function formatCheckpointLabels(point, mapLayers) {
@@ -339,12 +341,17 @@ const RouteLine = memo(function RouteLine({ route, isSelected, onSelect, order }
 // Checkpoint markers appear in distance order; permanent labels are limited to
 // high-risk points and the active (hovered/clicked) point to avoid clutter.
 const CheckpointMarker = memo(function CheckpointMarker({
-  point, index, delay, showLabel, mapLayers, onActivate,
+  point, index, delay, showLabel, mapLayers, onActivate, showRaw, forecastLabel,
 }) {
   const markerRef = useRef(null);
   const tooltipRef = useRef(null);
   const labels = formatCheckpointLabels(point, mapLayers);
-  const icing = point.temperature <= 2 && (point.rain > 0 || point.snow > 0);
+  // Raw readings only exist for the ETA hour, so the ice ring and the value
+  // labels are shown there only; other hours show the classified risk colour.
+  const icing = showRaw
+    && Number.isFinite(point.temperature)
+    && point.temperature <= 2
+    && (point.rain > 0 || point.snow > 0);
 
   useEffect(() => {
     let frame = 0;
@@ -377,7 +384,7 @@ const CheckpointMarker = memo(function CheckpointMarker({
         mouseout: () => onActivate(null),
       }}
     >
-      {showLabel && labels.length > 0 && (
+      {showRaw && showLabel && labels.length > 0 && (
         <Tooltip
           ref={tooltipRef}
           permanent
@@ -390,9 +397,18 @@ const CheckpointMarker = memo(function CheckpointMarker({
       )}
       <Popup>
         <strong>{point.risk}</strong><br />
-        ETA: {formatArrival(point.arrival, true)}<br />
-        Wind: {point.wind == null ? "Unknown" : `${Math.round(point.wind)} mph`} ·
-        Rain: {point.rain ?? "Unknown"} in/hr · Snow: {point.snow ?? "Unknown"} in/hr
+        {showRaw ? (
+          <>
+            ETA: {formatArrival(point.arrival, true)}<br />
+            Wind: {point.wind == null ? "Unknown" : `${Math.round(point.wind)} mph`} ·
+            Rain: {point.rain ?? "Unknown"} in/hr · Snow: {point.snow ?? "Unknown"} in/hr
+          </>
+        ) : (
+          <>
+            {forecastLabel}<br />
+            Wind, rain and snow are only available at the ETA hour.
+          </>
+        )}
       </Popup>
     </CircleMarker>
   );
@@ -400,8 +416,8 @@ const CheckpointMarker = memo(function CheckpointMarker({
 
 function App() {
   const [form, setForm] = useState({
-    origin: "Chicago, IL",
-    destination: "Detroit, MI",
+    origin: "",
+    destination: "",
     departure: formatLocalDateTime(new Date(Date.now() + 3600000)),
     loadWeight: 35000,
     intervalMiles: 25,
@@ -410,17 +426,17 @@ function App() {
   const [selectedRouteId, setSelectedRouteId] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [pickerTarget, setPickerTarget] = useState("origin");
+  const [stateQuery, setStateQuery] = useState("");
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState("");
+  const [submittedLoad, setSubmittedLoad] = useState(0);
   const [forecastHour, setForecastHour] = useState(0);
-  const [corridorGrid, setCorridorGrid] = useState([]);
-  const [corridorError, setCorridorError] = useState("");
-  const [corridorLoading, setCorridorLoading] = useState(false);
   const [lockedDeparture, setLockedDeparture] = useState("");
   const [activeCheckpoint, setActiveCheckpoint] = useState(null);
   const [revealKey, setRevealKey] = useState(0);
-  const corridorCache = useRef(new Map());
   const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
   const drawerRef = useRef(null);
-  const [toolsScrollTop, setToolsScrollTop] = useState(0);
   const [mapLayers, setMapLayers] = useState({
     weather: false,
     temp: false,
@@ -481,11 +497,9 @@ function App() {
       setSelectedRouteId(payload.routes.find((route) => route.recommended)?.id ?? payload.routes[0]?.id ?? null);
       setForecastHour(0);
       setLockedDeparture(departureIso);
+      setSubmittedLoad(Number(form.loadWeight) || 0);
       setActiveCheckpoint(null);
       setRevealKey((key) => key + 1);
-      corridorCache.current.clear();
-      setCorridorGrid([]);
-      setCorridorError("");
     } catch (err) {
       setError(err instanceof TypeError
         ? "Starting the server, please wait a moment and try again."
@@ -497,9 +511,48 @@ function App() {
 
   function update(field, value) {
     setForm((current) => ({ ...current, [field]: value }));
+    setError("");
   }
 
+  // The picker fills whichever field is targeted, then moves to the other one.
+  function pickState(name) {
+    update(pickerTarget, name);
+    setSearchError("");
+    setPickerTarget(pickerTarget === "origin" ? "destination" : "origin");
+  }
+
+  async function searchPlace() {
+    const query = stateQuery.trim();
+    if (!query) return;
+    setSearching(true);
+    setSearchError("");
+    try {
+      const response = await fetch(`${API_URL}/api/geocode/`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query }),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || "No location found");
+      update(pickerTarget, payload.name);
+      setStateQuery("");
+      setPickerTarget(pickerTarget === "origin" ? "destination" : "origin");
+    } catch (err) {
+      setSearchError(err instanceof TypeError
+        ? "Starting the server, please wait a moment and try again."
+        : err.message);
+    } finally {
+      setSearching(false);
+    }
+  }
+
+  const visibleStates = useMemo(() => {
+    const query = stateQuery.trim().toLowerCase();
+    return query ? US_STATES.filter((name) => name.toLowerCase().includes(query)) : US_STATES;
+  }, [stateQuery]);
+
   const loadWeight = Number(form.loadWeight) || 0;
+  const loadChanged = Boolean(data) && Number(form.loadWeight) !== submittedLoad;
   const riskLevels = data?.riskLevels || RISK_LEVELS;
 
   // Ranking uses the departure-time weather (the spec's recommendation), while
@@ -509,14 +562,18 @@ function App() {
     [data, loadWeight],
   );
   const displayedRoutes = useMemo(() => activeRoutes.map((route) => {
-    const checkpoints = route.checkpoints.map((point) => {
-      const code = point.hourlyRisk?.[forecastHour];
-      return code === undefined
-        ? point
-        : { ...point, risk: riskLevels[code] || "Unknown" };
-    });
-    return scoreRoute({ ...route, checkpoints }, loadWeight);
-  }), [activeRoutes, forecastHour, riskLevels, loadWeight]);
+    // Hour 0 keeps the departure-time classification (already recomputed for the
+    // current load); every other hour uses the 0-48h codes returned by the API.
+    const checkpoints = forecastHour === 0
+      ? route.checkpoints
+      : route.checkpoints.map((point) => {
+        const code = point.hourlyRisk?.[forecastHour];
+        return code === undefined
+          ? point
+          : { ...point, risk: riskLevels[code] || "Unknown" };
+      });
+    return measureRoute({ ...route, checkpoints });
+  }), [activeRoutes, forecastHour, riskLevels]);
   const selectedRoute = useMemo(
     () => displayedRoutes.find((route) => route.id === selectedRouteId)
       || displayedRoutes.find((route) => route.recommended)
@@ -528,60 +585,15 @@ function App() {
   ) || [];
   const multiDay = Boolean(data && new Date(data.routes[0]?.eta) - new Date(lockedDeparture) > 86400000);
 
-  // Load all 49 hourly corridor grids once per selected route/comparison.
-  // Moving the slider only changes the hour drawn, with no network request.
-  useEffect(() => {
-    if (!selectedRoute || !lockedDeparture) {
-      setCorridorGrid([]);
-      return undefined;
-    }
-    const controller = new AbortController();
-    const cacheKey = `${selectedRoute.id}:${loadWeight}:${lockedDeparture}`;
-    const cached = corridorCache.current.get(cacheKey);
-    if (cached) {
-      setCorridorGrid(cached);
-      setCorridorError("");
-      setCorridorLoading(false);
-      return () => controller.abort();
-    }
-    setCorridorLoading(true);
-    setCorridorError("");
-    const timer = window.setTimeout(async () => {
-      try {
-        const response = await fetch(`${API_URL}/api/corridor/`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          signal: controller.signal,
-          body: JSON.stringify({
-            loadWeight,
-            departure: lockedDeparture,
-            geometry: simplifyGeometry(selectedRoute.geometry),
-          }),
-        });
-        const payload = await response.json();
-        if (!response.ok) throw new Error(payload.error || "Unable to load forecast corridor");
-        corridorCache.current.set(cacheKey, payload.cells);
-        if (!controller.signal.aborted) setCorridorGrid(payload.cells);
-      } catch (err) {
-        if (err.name !== "AbortError") {
-          setCorridorGrid([]);
-          setCorridorError(err.message);
-        }
-      } finally {
-        if (!controller.signal.aborted) setCorridorLoading(false);
-      }
-    }, 100);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [selectedRoute?.id, loadWeight, lockedDeparture]);
+  // The comparison response carries every route's 49 hourly corridor grids, so the
+  // heat layer and the slider are ready as soon as the routes appear.
+  const corridorCells = useMemo(
+    () => selectedRoute?.corridor?.cells ?? [],
+    [selectedRoute?.corridor],
+  );
 
   return (
-    <main
-      className={mobileToolsOpen ? "mobile-tools-open" : undefined}
-      style={{ "--tools-lift": `${Math.min(toolsScrollTop, 180)}px` }}
-    >
+    <main className={mobileToolsOpen ? "mobile-tools-open" : undefined}>
       <header className="reveal-fade" style={{ "--reveal-delay": `${REVEAL.header}ms` }}>
         <div className="brand-mark"><img src="/truck-logo.png" alt="TruckWeather logo" /></div>
         <div>
@@ -613,17 +625,79 @@ function App() {
       </button>
 
       <section className="workspace">
-        <aside
-          id="mobile-tools-drawer"
-          ref={drawerRef}
-          onScroll={(event) => setToolsScrollTop(event.currentTarget.scrollTop)}
-        >
+        <aside id="mobile-tools-drawer" ref={drawerRef}>
           <form onSubmit={submit}>
+            <div className="state-bar">
+              <p className="state-bar-hint">
+                Choose a state for the {pickerTarget === "origin" ? "origin" : "destination"}, or search a city.
+              </p>
+              <div className="state-bar-target" role="group" aria-label="Field to fill">
+                {["origin", "destination"].map((field) => (
+                  <button
+                    type="button"
+                    key={field}
+                    className={pickerTarget === field ? "active" : ""}
+                    aria-pressed={pickerTarget === field}
+                    onClick={() => setPickerTarget(field)}
+                  >
+                    {field === "origin" ? "Origin" : "Destination"}
+                  </button>
+                ))}
+              </div>
+              <div className="state-bar-search">
+                <input
+                  type="search"
+                  value={stateQuery}
+                  placeholder="Search a state or city"
+                  aria-label="Search a state or city"
+                  onChange={(e) => setStateQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      searchPlace();
+                    }
+                  }}
+                />
+                <button type="button" onClick={searchPlace} disabled={searching || !stateQuery.trim()}>
+                  {searching ? "Searching…" : "Search"}
+                </button>
+              </div>
+              <div className="state-strip" role="listbox" aria-label="US states">
+                {visibleStates.map((name) => (
+                  <button
+                    type="button"
+                    key={name}
+                    role="option"
+                    aria-selected={form.origin === name || form.destination === name}
+                    className="state-chip"
+                    onClick={() => pickState(name)}
+                  >
+                    {name}
+                  </button>
+                ))}
+                {visibleStates.length === 0 && (
+                  <span className="state-empty">No state matches “{stateQuery}”. Press Search to look it up.</span>
+                )}
+              </div>
+              {searchError && <p className="error">{searchError}</p>}
+            </div>
             <label className="reveal-up" style={{ "--reveal-delay": `${staggerDelay(0, REVEAL.formStep, REVEAL.formBase)}ms` }}>Origin
-              <input value={form.origin} onChange={(e) => update("origin", e.target.value)} required />
+              <input
+                value={form.origin}
+                placeholder="Choose a state or type a city"
+                onFocus={() => setPickerTarget("origin")}
+                onChange={(e) => update("origin", e.target.value)}
+                required
+              />
             </label>
             <label className="reveal-up" style={{ "--reveal-delay": `${staggerDelay(1, REVEAL.formStep, REVEAL.formBase)}ms` }}>Destination
-              <input value={form.destination} onChange={(e) => update("destination", e.target.value)} required />
+              <input
+                value={form.destination}
+                placeholder="Choose a state or type a city"
+                onFocus={() => setPickerTarget("destination")}
+                onChange={(e) => update("destination", e.target.value)}
+                required
+              />
             </label>
             <label className="reveal-up" style={{ "--reveal-delay": `${staggerDelay(2, REVEAL.formStep, REVEAL.formBase)}ms` }}>Departure
               <input type="datetime-local" value={form.departure} onChange={(e) => update("departure", e.target.value)} required />
@@ -681,6 +755,7 @@ function App() {
                   <p className="rank-reason">{route.reason}</p>
                 </button>
               ))}
+              <p className="risk-footnote">Severe* includes No Travel miles.</p>
             </div>
           )}
 
@@ -719,7 +794,7 @@ function App() {
                 onSelect={setSelectedRouteId}
               />
             ))}
-            <CorridorHeatLayer key={revealKey} cells={corridorGrid} hour={forecastHour} />
+            <CorridorHeatLayer key={revealKey} cells={corridorCells} hour={forecastHour} />
             {selectedRoute?.checkpoints.map((point, index) => (
               <CheckpointMarker
                 key={`${revealKey}-${selectedRoute.id}-${index}`}
@@ -734,6 +809,8 @@ function App() {
                 }
                 mapLayers={mapLayers}
                 onActivate={setActiveCheckpoint}
+                showRaw={forecastHour === 0}
+                forecastLabel={`Forecast +${forecastHour} h: ${formatArrival(new Date(new Date(lockedDeparture).getTime() + forecastHour * 3600000), true)}`}
               />
             ))}
           </MapContainer>
@@ -746,13 +823,7 @@ function App() {
               <div className="forecast-heading">
                 <span>Forecast corridor · +{forecastHour} hr ({previewTime})</span>
                 <div className="forecast-status">
-                  <b>
-                    {corridorLoading
-                      ? "Loading 48 hours…"
-                      : corridorError
-                        ? "Forecast unavailable"
-                        : `All 48 hours · +${forecastHour} hr`}
-                  </b>
+                  <b>{corridorCells.length ? `All 48 hours · +${forecastHour} hr` : "Forecast unavailable"}</b>
                 </div>
               </div>
               <input
@@ -764,7 +835,9 @@ function App() {
                 value={forecastHour}
                 onChange={(e) => setForecastHour(Number(e.target.value))}
               />
-              {corridorError && <p className="error">{corridorError}</p>}
+              {loadChanged && (
+                <p className="forecast-note">Load changed — press Compare routes to refresh the forecast.</p>
+              )}
               <div className="legend">
                 {Object.entries(RISK_COLORS).map(([label, color]) => (
                   <span key={label}><i style={{ background: color }} />{label}</span>

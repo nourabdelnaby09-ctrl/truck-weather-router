@@ -17,8 +17,11 @@ from .services import (
     WEATHER_UNAVAILABLE_MESSAGE,
     WeatherProviderUnavailable,
     checkpoint_weather,
+    corridor_cells_for,
+    corridor_grids_from_cells,
     corridor_risk_grid,
     geocode,
+    get_forecasts,
     interpolate_geometry,
     parse_datetime,
     select_distinct_routes,
@@ -91,6 +94,8 @@ def plan_route(request):
 
         origin = geocode(str(body["origin"]))
         destination = geocode(str(body["destination"]))
+        if abs(origin[0] - destination[0]) < 0.01 and abs(origin[1] - destination[1]) < 0.01:
+            raise ValueError("Origin and destination are the same place.")
         load_lbs = float(body["loadWeight"])
         departure = parse_datetime(body["departure"])
 
@@ -110,11 +115,19 @@ def plan_route(request):
                 }
                 for point in points
             ])
+        # Corridor cells join the same batched fetch, so every route's 0-48h corridor
+        # grid travels with the comparison and the slider needs no second request.
+        cells_by_route = corridor_cells_for([route["geometry"]["coordinates"] for route in routes])
+        get_forecasts(
+            [(float(point["lat"]), float(point["lon"])) for arrivals in arrivals_by_route for point in arrivals]
+            + [cell for cells in cells_by_route for cell in cells]
+        )
         flat_checkpoints = checkpoint_weather(
             [point for arrivals in arrivals_by_route for point in arrivals],
             load_lbs,
             include_hourly_risk=True,
         )
+        corridor_grids = corridor_grids_from_cells(cells_by_route, departure, load_lbs)
 
         results = []
         offset = 0
@@ -162,6 +175,7 @@ def plan_route(request):
                 "highMiles": round(high_miles, 1),
                 "noTravelMiles": round(no_travel_miles, 1),
                 "averageRisk": round(average_risk, 2),
+                "corridor": {"hours": FORECAST_HOURS, "cells": corridor_grids[route_index - 1]},
             })
 
         results.sort(key=lambda r: (
@@ -255,3 +269,19 @@ def corridor(request):
         return JsonResponse({"error": str(exc)}, status=503)
     except (KeyError, TypeError, ValueError, requests.RequestException) as exc:
         return JsonResponse({"error": str(exc)}, status=400)
+
+
+@csrf_exempt
+@require_POST
+def geocode_place(request):
+    """Resolve a place name to coordinates, for the state/city picker."""
+    try:
+        body = json.loads(request.body or "{}")
+        query = str(body.get("query", "")).strip()
+        if not query:
+            raise ValueError("query is required.")
+        lat, lon, name = geocode(query)
+        return JsonResponse({"lat": lat, "lon": lon, "name": name})
+    except (KeyError, TypeError, ValueError, requests.RequestException) as exc:
+        status = 503 if isinstance(exc, requests.RequestException) else 400
+        return JsonResponse({"error": str(exc)}, status=status)

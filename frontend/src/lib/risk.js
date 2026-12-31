@@ -81,8 +81,10 @@ export function withRisk(checkpoints, loadLbs) {
   }));
 }
 
-export function scoreRoute(route, loadLbs) {
-  const checkpoints = withRisk(route.checkpoints || [], loadLbs);
+// Metrics for a route whose checkpoints already carry the risk to display:
+// the departure-time classification, or a forecast hour picked on the slider.
+export function measureRoute(route) {
+  const checkpoints = route.checkpoints || [];
   const totalMiles = Number(route.distanceMiles) || 0;
   let severeMiles = 0;
   let highMiles = 0;
@@ -115,6 +117,11 @@ export function scoreRoute(route, loadLbs) {
     noTravelMiles: Number(noTravelMiles.toFixed(1)),
     averageRisk: Number(averageRisk.toFixed(2)),
   };
+}
+
+// Reclassify from the raw ETA-hour weather first, then measure.
+export function scoreRoute(route, loadLbs) {
+  return measureRoute({ ...route, checkpoints: withRisk(route.checkpoints || [], loadLbs) });
 }
 
 // Lexicographic ranking in the exact spec order. No composite score.
