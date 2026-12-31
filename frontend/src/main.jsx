@@ -7,7 +7,7 @@ import { RISK_LEVELS, rankRoutes, scoreRoute } from "./lib/risk.js";
 import { toLeafletPositions } from "./lib/geometry.js";
 import "./styles.css";
 
-const configuredApiUrl = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
+const configuredApiUrl = (import.meta.env.VITE_API_URL || "http://127.0.0.1:8000").trim();
 const API_URL = /^https?:\/\//.test(configuredApiUrl) ? configuredApiUrl : `https://${configuredApiUrl}`;
 
 const RISK_COLORS = {
