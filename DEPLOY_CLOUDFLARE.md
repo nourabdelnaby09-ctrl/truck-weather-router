@@ -30,7 +30,8 @@ In your Cloudflare dashboard (the "Create app" card shown on the account home):
 2. Build settings:
    - **Framework preset:** `None` (Vite is not listed in the preset dropdown)
    - **Root directory:** `frontend`
-   - **Build command:** `npm ci && npm run build`
+   - **Build command:** `npm install && npm run build` (avoids npm 10's optional
+     native-dependency bug with `npm ci`, which breaks Rollup on Linux)
    - **Build output directory:** `dist`
 3. In **Settings → Build & deployments**, set **Build system version** to **v3**
    (Node 22). The older v2 image installs dependencies with Node 18 while
