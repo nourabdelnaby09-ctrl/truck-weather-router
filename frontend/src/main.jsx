@@ -5,6 +5,7 @@ import { MapContainer, TileLayer, Polyline, CircleMarker, Popup, Tooltip, useMap
 import "leaflet/dist/leaflet.css";
 import { RISK_LEVELS, rankRoutes, scoreRoute } from "./lib/risk.js";
 import { toLeafletPositions } from "./lib/geometry.js";
+import { REVEAL, staggerDelay } from "./lib/reveal.js";
 import "./styles.css";
 
 const configuredApiUrl = (import.meta.env.VITE_API_URL || "http://127.0.0.1:8000").trim();
@@ -108,6 +109,7 @@ function FitRoutes({ routes, origin, destination }) {
 // grid spacing at the current zoom, redrawn on pan/zoom/resize.
 function CorridorHeatLayer({ cells, hour }) {
   const map = useMap();
+  const firstDraw = useRef(true);
 
   useEffect(() => {
     if (!cells?.length) return undefined;
@@ -116,7 +118,16 @@ function CorridorHeatLayer({ cells, hour }) {
       map.createPane(paneName);
       map.getPane(paneName).style.zIndex = 350;
     }
-    const canvas = L.DomUtil.create("canvas", "corridor-heat-layer");
+    // Fade in only once per revealed search; slider changes stay instant.
+    const reveal = firstDraw.current;
+    const canvas = L.DomUtil.create(
+      "canvas",
+      reveal ? "corridor-heat-layer reveal-fade" : "corridor-heat-layer",
+    );
+    if (reveal) {
+      canvas.style.setProperty("--reveal-delay", `${REVEAL.corridor}ms`);
+      firstDraw.current = false;
+    }
     map.getPane(paneName).appendChild(canvas);
 
     let frame = 0;
@@ -265,12 +276,30 @@ function WeatherToolbar({
   );
 }
 
-const RouteLine = memo(function RouteLine({ route, isSelected, onSelect }) {
+const RouteLine = memo(function RouteLine({ route, isSelected, onSelect, order }) {
   const positions = useMemo(() => toLeafletPositions(route.geometry), [route.geometry]);
+  const pathRef = useRef(null);
+  const delay = staggerDelay(order, REVEAL.polylineStep);
+
+  useEffect(() => {
+    let frame = 0;
+    const configure = () => {
+      const path = pathRef.current?._path;
+      if (!path) return;
+      // pathLength=1 normalizes any route length so one dash covers it fully.
+      path.setAttribute("pathLength", "1");
+      path.style.setProperty("--reveal-delay", `${delay}ms`);
+    };
+    frame = window.requestAnimationFrame(configure);
+    return () => window.cancelAnimationFrame(frame);
+  }, [positions, delay]);
+
   return (
     <Polyline
+      ref={pathRef}
       positions={positions}
       pathOptions={{
+        className: "route-polyline-draw",
         color: isSelected ? "#235dbe" : "#8a96a8",
         weight: isSelected ? 7 : 4,
         opacity: isSelected ? 0.95 : 0.55,
@@ -283,6 +312,68 @@ const RouteLine = memo(function RouteLine({ route, isSelected, onSelect }) {
         Severe: {route.severeMiles} mi · No Travel: {route.noTravelMiles} mi
       </Popup>
     </Polyline>
+  );
+});
+
+// Checkpoint markers appear in distance order; permanent labels are limited to
+// high-risk points and the active (hovered/clicked) point to avoid clutter.
+const CheckpointMarker = memo(function CheckpointMarker({
+  point, index, delay, showLabel, mapLayers, onActivate,
+}) {
+  const markerRef = useRef(null);
+  const tooltipRef = useRef(null);
+  const labels = formatCheckpointLabels(point, mapLayers);
+  const icing = point.temperature <= 2 && (point.rain > 0 || point.snow > 0);
+
+  useEffect(() => {
+    let frame = 0;
+    const configure = () => {
+      markerRef.current?._path?.style.setProperty("--reveal-delay", `${delay}ms`);
+      tooltipRef.current?._container?.style.setProperty(
+        "--reveal-delay",
+        `${delay + REVEAL.labelExtra}ms`,
+      );
+    };
+    frame = window.requestAnimationFrame(configure);
+    return () => window.cancelAnimationFrame(frame);
+  }, [delay, showLabel, labels.length]);
+
+  return (
+    <CircleMarker
+      ref={markerRef}
+      center={[point.lat, point.lon]}
+      radius={7}
+      pathOptions={{
+        className: "checkpoint-marker-reveal",
+        color: icing ? "#f28c28" : "#fff",
+        fillColor: RISK_COLORS[point.risk] || RISK_COLORS.Unknown,
+        fillOpacity: 0.9,
+        weight: icing ? 3 : 2,
+      }}
+      eventHandlers={{
+        mouseover: () => onActivate(index),
+        click: () => onActivate(index),
+        mouseout: () => onActivate(null),
+      }}
+    >
+      {showLabel && labels.length > 0 && (
+        <Tooltip
+          ref={tooltipRef}
+          permanent
+          direction="top"
+          offset={[0, -8]}
+          className="checkpoint-label reveal-fade"
+        >
+          {labels.join(" · ")}
+        </Tooltip>
+      )}
+      <Popup>
+        <strong>{point.risk}</strong><br />
+        ETA: {formatArrival(point.arrival, true)}<br />
+        Wind: {point.wind == null ? "Unknown" : `${Math.round(point.wind)} mph`} ·
+        Rain: {point.rain ?? "Unknown"} in/hr · Snow: {point.snow ?? "Unknown"} in/hr
+      </Popup>
+    </CircleMarker>
   );
 });
 
@@ -303,6 +394,8 @@ function App() {
   const [corridorError, setCorridorError] = useState("");
   const [corridorLoading, setCorridorLoading] = useState(false);
   const [lockedDeparture, setLockedDeparture] = useState("");
+  const [activeCheckpoint, setActiveCheckpoint] = useState(null);
+  const [revealKey, setRevealKey] = useState(0);
   const corridorCache = useRef(new Map());
   const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
   const drawerRef = useRef(null);
@@ -367,6 +460,8 @@ function App() {
       setSelectedRouteId(payload.routes.find((route) => route.recommended)?.id ?? payload.routes[0]?.id ?? null);
       setForecastHour(0);
       setLockedDeparture(departureIso);
+      setActiveCheckpoint(null);
+      setRevealKey((key) => key + 1);
       corridorCache.current.clear();
       setCorridorGrid([]);
       setCorridorError("");
@@ -466,7 +561,7 @@ function App() {
       className={mobileToolsOpen ? "mobile-tools-open" : undefined}
       style={{ "--tools-lift": `${Math.min(toolsScrollTop, 180)}px` }}
     >
-      <header>
+      <header className="reveal-fade" style={{ "--reveal-delay": `${REVEAL.header}ms` }}>
         <div className="brand-mark"><img src="/truck-logo.png" alt="TruckWeather logo" /></div>
         <div>
           <p className="eyebrow">Dispatch intelligence</p>
@@ -484,7 +579,8 @@ function App() {
       )}
       <button
         type="button"
-        className="mobile-tools-toggle"
+        className="mobile-tools-toggle reveal-fade"
+        style={{ "--reveal-delay": `${REVEAL.formToggle}ms` }}
         aria-label={mobileToolsOpen ? "Close tools" : "Open tools"}
         aria-expanded={mobileToolsOpen}
         aria-controls="mobile-tools-drawer"
@@ -502,22 +598,22 @@ function App() {
           onScroll={(event) => setToolsScrollTop(event.currentTarget.scrollTop)}
         >
           <form onSubmit={submit}>
-            <label>Origin
+            <label className="reveal-up" style={{ "--reveal-delay": `${staggerDelay(0, REVEAL.formStep, REVEAL.formBase)}ms` }}>Origin
               <input value={form.origin} onChange={(e) => update("origin", e.target.value)} required />
             </label>
-            <label>Destination
+            <label className="reveal-up" style={{ "--reveal-delay": `${staggerDelay(1, REVEAL.formStep, REVEAL.formBase)}ms` }}>Destination
               <input value={form.destination} onChange={(e) => update("destination", e.target.value)} required />
             </label>
-            <label>Departure
+            <label className="reveal-up" style={{ "--reveal-delay": `${staggerDelay(2, REVEAL.formStep, REVEAL.formBase)}ms` }}>Departure
               <input type="datetime-local" value={form.departure} onChange={(e) => update("departure", e.target.value)} required />
             </label>
-            <label>Load weight
+            <label className="reveal-up" style={{ "--reveal-delay": `${staggerDelay(3, REVEAL.formStep, REVEAL.formBase)}ms` }}>Load weight
               <div className="input-unit">
                 <input type="number" min="1" value={form.loadWeight} onChange={(e) => update("loadWeight", e.target.value)} required />
                 <span>lb</span>
               </div>
             </label>
-            <fieldset>
+            <fieldset className="reveal-up" style={{ "--reveal-delay": `${staggerDelay(4, REVEAL.formStep, REVEAL.formBase)}ms` }}>
               <legend>Checkpoint interval</legend>
               {[10, 25, 50].map((interval) => (
                 <button type="button" key={interval} className={form.intervalMiles === interval ? "active" : ""} onClick={() => update("intervalMiles", interval)}>
@@ -525,7 +621,7 @@ function App() {
                 </button>
               ))}
             </fieldset>
-            <button className="primary" type="submit" disabled={loading}>
+            <button className="primary reveal-up" style={{ "--reveal-delay": `${staggerDelay(5, REVEAL.formStep, REVEAL.formBase)}ms` }} type="submit" disabled={loading}>
               {loading ? "Analyzing routes…" : "Compare routes"}
             </button>
             {error && <p className="error">{error}</p>}
@@ -533,12 +629,13 @@ function App() {
 
           {activeRoutes.length > 0 && (
             <div className="route-list">
-              {data?.routeCountNote && <p className="demo-note">{data.routeCountNote}</p>}
-              {displayedRoutes.map((route) => (
+              {data?.routeCountNote && <p className="demo-note reveal-fade">{data.routeCountNote}</p>}
+              {displayedRoutes.map((route, index) => (
                 <button
                   type="button"
-                  key={route.id}
-                  className={`route-card${route.id === selectedRoute?.id ? " selected" : ""}`}
+                  key={`${revealKey}-${route.id}`}
+                  className={`route-card reveal-up${route.id === selectedRoute?.id ? " selected" : ""}`}
+                  style={{ "--reveal-delay": `${staggerDelay(index, REVEAL.cardStep, REVEAL.cardBase)}ms` }}
                   aria-pressed={route.id === selectedRoute?.id}
                   onClick={() => setSelectedRouteId(route.id)}
                 >
@@ -581,43 +678,39 @@ function App() {
               />
             )}
             {data && <FitRoutes routes={activeRoutes} origin={data.origin} destination={data.destination} />}
-            {activeRoutes.map((route) => (
+            {activeRoutes.map((route, index) => (
               <RouteLine
-                key={route.id}
+                key={`${revealKey}-${route.id}`}
                 route={route}
+                order={index}
                 isSelected={route.id === selectedRoute?.id}
                 onSelect={setSelectedRouteId}
               />
             ))}
-            <CorridorHeatLayer cells={corridorGrid} hour={forecastHour} />
+            <CorridorHeatLayer key={revealKey} cells={corridorGrid} hour={forecastHour} />
             {selectedRoute?.checkpoints.map((point, index) => (
-              <CircleMarker
-                key={`${selectedRoute.id}-${index}`}
-                center={[point.lat, point.lon]}
-                radius={7}
-                pathOptions={{
-                  color: point.temperature <= 2 && (point.rain > 0 || point.snow > 0) ? "#f28c28" : "#fff",
-                  fillColor: RISK_COLORS[point.risk] || RISK_COLORS.Unknown,
-                  fillOpacity: 0.9,
-                  weight: point.temperature <= 2 && (point.rain > 0 || point.snow > 0) ? 3 : 2,
-                }}
-              >
-                {formatCheckpointLabels(point, mapLayers).length > 0 && (
-                  <Tooltip permanent direction="top" offset={[0, -8]} className="checkpoint-label">
-                    {formatCheckpointLabels(point, mapLayers).join(" · ")}
-                  </Tooltip>
-                )}
-                <Popup>
-                  <strong>{point.risk}</strong><br />
-                  ETA: {formatArrival(point.arrival, true)}<br />
-                  Wind: {point.wind == null ? "Unknown" : `${Math.round(point.wind)} mph`} ·
-                  Rain: {point.rain ?? "Unknown"} in/hr · Snow: {point.snow ?? "Unknown"} in/hr
-                </Popup>
-              </CircleMarker>
+              <CheckpointMarker
+                key={`${revealKey}-${selectedRoute.id}-${index}`}
+                point={point}
+                index={index}
+                delay={staggerDelay(index, REVEAL.checkpointStep, REVEAL.checkpointBase, REVEAL.checkpointCap)}
+                showLabel={
+                  activeCheckpoint === index
+                  || point.risk === "Severe"
+                  || point.risk === "High"
+                  || point.risk === "No Travel"
+                }
+                mapLayers={mapLayers}
+                onActivate={setActiveCheckpoint}
+              />
             ))}
           </MapContainer>
           {activeRoutes.length > 0 && (
-            <div className="forecast-control">
+            <div
+              key={`forecast-${revealKey}`}
+              className="forecast-control reveal-fade"
+              style={{ "--reveal-delay": `${REVEAL.forecast}ms` }}
+            >
               <div className="forecast-heading">
                 <span>Forecast corridor · +{forecastHour} hr ({previewTime})</span>
                 <div className="forecast-status">
@@ -649,13 +742,19 @@ function App() {
           )}
         </section>
       </section>
-      <WeatherToolbar
-        mapLayers={mapLayers}
-        toggleLayer={toggleLayer}
-        radarLoading={radarLoading}
-        radarError={radarError}
-        alertCheckpoints={alertCheckpoints}
-      />
+      <div
+        key={`toolbar-${revealKey}`}
+        className={activeRoutes.length > 0 ? "weather-toolbar-reveal reveal-fade" : undefined}
+        style={activeRoutes.length > 0 ? { "--reveal-delay": `${REVEAL.toolbar}ms` } : undefined}
+      >
+        <WeatherToolbar
+          mapLayers={mapLayers}
+          toggleLayer={toggleLayer}
+          radarLoading={radarLoading}
+          radarError={radarError}
+          alertCheckpoints={alertCheckpoints}
+        />
+      </div>
     </main>
   );
 }
