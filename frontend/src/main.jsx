@@ -437,6 +437,7 @@ function App() {
   const [revealKey, setRevealKey] = useState(0);
   const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
   const drawerRef = useRef(null);
+  const destinationRef = useRef(null);
   const [mapLayers, setMapLayers] = useState({
     weather: false,
     temp: false,
@@ -514,11 +515,12 @@ function App() {
     setError("");
   }
 
-  // The picker fills whichever field is targeted, then moves to the other one.
+  // The picker fills the targeted field; once the origin is set it stays on the
+  // destination, so the next pick or search continues the trip.
   function pickState(name) {
     update(pickerTarget, name);
     setSearchError("");
-    setPickerTarget(pickerTarget === "origin" ? "destination" : "origin");
+    setPickerTarget("destination");
   }
 
   async function searchPlace() {
@@ -536,7 +538,8 @@ function App() {
       if (!response.ok) throw new Error(payload.error || "No location found");
       update(pickerTarget, payload.name);
       setStateQuery("");
-      setPickerTarget(pickerTarget === "origin" ? "destination" : "origin");
+      setPickerTarget("destination");
+      destinationRef.current?.focus();
     } catch (err) {
       setSearchError(err instanceof TypeError
         ? "Starting the server, please wait a moment and try again."
@@ -692,6 +695,7 @@ function App() {
             </label>
             <label className="reveal-up" style={{ "--reveal-delay": `${staggerDelay(1, REVEAL.formStep, REVEAL.formBase)}ms` }}>Destination
               <input
+                ref={destinationRef}
                 value={form.destination}
                 placeholder="Choose a state or type a city"
                 onFocus={() => setPickerTarget("destination")}
