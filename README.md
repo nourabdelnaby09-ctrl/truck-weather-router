@@ -9,7 +9,6 @@ A React + Django decision tool that compares up to three genuinely different dri
 - **Source:** https://github.com/nourabdelnaby09-ctrl/truck-weather-router
 - **Deployed API:** https://truck-weather-router-c9820.containers.snapdeploy.app
 - **Deployed frontend:** https://truck-weather-frontend-c9820.containers.snapdeploy.app
-- **Loom walkthrough:** pending a share URL — recording outline in `LOOM_SCRIPT.md`
 
 ---
 
@@ -132,9 +131,3 @@ Deployed on **SnapDeploy** using two containers:
 Free containers go to sleep after inactivity, so the first request after idle can take ~90 seconds to wake. The frontend calls `GET /` on page load to start waking the API and shows a "Starting the server, please wait" message if the first compare fails with a network error. `render.yaml` is also included as an alternative blueprint.
 
 Rate limits: the OSRM demo server, Nominatim and Open-Meteo are for evaluation traffic and may rate-limit. Set `ROUTING_API_URL` to a production OSRM-compatible service before serving real traffic.
-
----
-
-## Loom walkthrough
-
-See `LOOM_SCRIPT.md` for a minute-by-minute script covering the live demo, risk rules, ranking, heatmap slider, tests and repository.
