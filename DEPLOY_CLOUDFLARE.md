@@ -28,16 +28,21 @@ In your Cloudflare dashboard (the "Create app" card shown on the account home):
 
 1. **Create app → Pages → Connect to Git** and select the same repository.
 2. Build settings:
-   - **Framework preset:** Vite
+   - **Framework preset:** `None` (Vite is not listed in the preset dropdown)
    - **Root directory:** `frontend`
    - **Build command:** `npm ci && npm run build`
    - **Build output directory:** `dist`
-3. Environment variable (both Production and Preview):
-   - `VITE_API_URL` = your Render API URL from step 1, without a trailing slash
-     (e.g. `https://truck-weather-api.onrender.com`).
-4. Deploy. `frontend/public/_redirects` is copied into `dist/` and makes the
+3. In **Settings → Build & deployments**, set **Build system version** to **v3**
+   (Node 22). The older v2 image installs dependencies with Node 18 while
+   running Vite 8 with Node 22, which fails with `MODULE_NOT_FOUND: picomatch`.
+   Also set `NODE_VERSION = 22` in **Variables and Secrets** for both Production
+   and Preview.
+4. Environment variable (both Production and Preview):
+   - `VITE_API_URL` = your API URL, without a trailing slash (e.g.
+     `https://truck-weather-api.onrender.com` or a `*.trycloudflare.com` tunnel).
+5. Deploy. `frontend/public/_redirects` is copied into `dist/` and makes the
    client-side routes fall back to `index.html`.
-5. Copy the Pages domain (e.g. `https://truck-weather-router.pages.dev`).
+6. Copy the Pages domain (e.g. `https://truck-weather-router.pages.dev`).
 
 ## 3. Wire CORS back to the frontend
 
