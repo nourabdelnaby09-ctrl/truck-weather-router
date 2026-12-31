@@ -790,7 +790,11 @@ fieldset button:hover:not(.active), .demo-button:hover:not(:disabled) {
 .forecast-control input { accent-color: #4f8dff; }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { transition-duration: .01ms !important; animation-duration: .01ms !important; }
+  *, *::before, *::after {
+    transition-duration: .01ms !important;
+    animation-duration: .01ms !important;
+    animation-delay: 0ms !important;
+  }
 }
 
 @media (max-width: 520px) {
@@ -821,5 +825,64 @@ fieldset button:hover:not(.active), .demo-button:hover:not(:disabled) {
     right: 20px;
     bottom: 20px;
     z-index: 500;
+  }
+}
+
+/* When fully zoomed out, blend the letterbox area with the ocean so the
+   single (noWrap) world map reads as one complete map instead of a strip. */
+.leaflet-container.world-zoom { background: #aadaff; }
+
+/* Progressive, staggered reveal — "appears on its own" */
+@keyframes reveal-fade-up {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes reveal-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes reveal-draw {
+  from { stroke-dasharray: 1; stroke-dashoffset: 1; }
+  to { stroke-dasharray: 1; stroke-dashoffset: 0; }
+}
+
+@keyframes reveal-marker {
+  from { opacity: 0; transform: scale(.35); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+/* backwards fill keeps invisible during delay, then hands control back to
+   regular CSS so hover/active transforms still work once the reveal finishes. */
+.reveal-up {
+  animation: reveal-fade-up .42s cubic-bezier(.22, .8, .25, 1) backwards;
+  animation-delay: var(--reveal-delay, 0ms);
+}
+
+.reveal-fade {
+  animation: reveal-fade-in .45s ease backwards;
+  animation-delay: var(--reveal-delay, 0ms);
+}
+
+.route-polyline-draw {
+  animation: reveal-draw .65s ease-out backwards;
+  animation-delay: var(--reveal-delay, 0ms);
+}
+
+.checkpoint-marker-reveal {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: reveal-marker .35s cubic-bezier(.22, .8, .25, 1) backwards;
+  animation-delay: var(--reveal-delay, 0ms);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal-up, .reveal-fade, .route-polyline-draw, .checkpoint-marker-reveal {
+    animation: none !important;
+    opacity: 1 !important;
+    stroke-dasharray: none !important;
+    stroke-dashoffset: 0 !important;
+    transform: none !important;
   }
 }
