@@ -100,7 +100,8 @@ def risk_code(level):
 
 
 def fetch_weather_forecast(params):
-    for attempt in range(2):
+    """One Open-Meteo call, retried on rate limits and transient provider errors."""
+    for attempt in range(3):
         try:
             response = requests.get(
                 "https://api.open-meteo.com/v1/forecast",
@@ -110,21 +111,30 @@ def fetch_weather_forecast(params):
             response.raise_for_status()
             return response.json()
         except (requests.Timeout, requests.ConnectionError) as exc:
-            if attempt == 1:
+            if attempt == 2:
                 raise WeatherProviderUnavailable(WEATHER_UNAVAILABLE_MESSAGE) from exc
             time.sleep(0.25)
         except requests.HTTPError as exc:
             status = exc.response.status_code if exc.response is not None else 0
-            if status == 429 and attempt == 0:
-                time.sleep(1)
+            if status == 429:
+                if attempt == 2:
+                    raise WeatherProviderUnavailable(
+                        "Weather service rate limit reached. Please try again in a minute."
+                    ) from exc
+                # The free tier counts every location as a call, so a busy minute
+                # clears within seconds; honour Retry-After when it is sent.
+                delay = (2.0, 6.0)[attempt]
+                headers = getattr(exc.response, "headers", None) or {}
+                if headers.get("Retry-After"):
+                    try:
+                        delay = min(8.0, max(delay, float(headers["Retry-After"])))
+                    except ValueError:
+                        pass
+                time.sleep(delay)
                 continue
             if status >= 500 and attempt == 0:
                 time.sleep(0.25)
                 continue
-            if status == 429:
-                raise WeatherProviderUnavailable(
-                    "Weather service rate limit reached. Please try again in a minute."
-                ) from exc
             raise WeatherProviderUnavailable(WEATHER_UNAVAILABLE_MESSAGE) from exc
 
 
@@ -375,8 +385,10 @@ def corridor_cells(geometry, radius_miles=25, limit=500):
     route_points = [(float(point[1]), float(point[0])) for point in geometry]
     if not route_points:
         return []
-    # Coarsen the grid step on long trips instead of cutting cells off.
-    for step_deg in (0.25, 0.35, 0.5, 0.75, 1.0, 1.5):
+    # Open-Meteo counts every location as a call (600/min on the free tier), so the
+    # grid starts at 0.5 deg (~35 mi) and coarsens further on long trips instead of
+    # cutting cells off.
+    for step_deg in (0.5, 0.75, 1.0, 1.5):
         cells = _cells_for_step(route_points, radius_miles, step_deg)
         if len(cells) <= limit:
             return cells
