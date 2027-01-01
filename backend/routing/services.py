@@ -1,6 +1,6 @@
 """Weather, risk, geometry and route-diversity helpers for Truck Weather Router.
 
-Weather is fetched in batches (one Open-Meteo request for up to 100 distinct
+Weather is fetched in batches (one Open-Meteo request for up to 300 distinct
 coordinates) and cached as full 7-day hourly forecasts, so checkpoint risk for
 all 48 slider hours is derived locally without per-checkpoint HTTP calls.
 """
@@ -25,6 +25,12 @@ WEATHER_UNAVAILABLE_MESSAGE = (
 FORECAST_HOURS = 48
 WEATHER_BATCH_SIZE = 300
 CACHE_TTL = 60 * 60
+# Client-supplied coordinates are validated and capped before any weather call:
+# the provider allows 600 locations per minute, so one request must not be able
+# to spend a whole window or to enumerate an unbounded corridor grid.
+MAX_LOCATIONS_PER_REQUEST = 600
+MAX_CORRIDOR_POINTS = 5000
+MAX_CORRIDOR_SPAN = (60.0, 150.0)
 
 
 class WeatherProviderUnavailable(Exception):
@@ -122,12 +128,13 @@ def _rate_limit_delay(response, attempt):
     return (2.0, 15.0)[min(attempt, 1)]
 
 
-def fetch_weather_forecast(params):
+def fetch_weather_forecast(params, allow_wait=True):
     """One Open-Meteo call, retried once on a rate limit and on transient errors.
 
     A rate limit waits for the provider's own reset window at most once: a second
     429 answers with the remaining wait instead of holding the request open for
-    minutes, which the browser would only experience as a hang.
+    minutes, which the browser would only experience as a hang. `allow_wait=False`
+    keeps a later batch in the same request from sleeping a second window.
     """
     for attempt in range(3):
         try:
@@ -146,7 +153,7 @@ def fetch_weather_forecast(params):
             status = exc.response.status_code if exc.response is not None else 0
             if status == 429:
                 delay = _rate_limit_delay(exc.response, attempt)
-                if attempt >= 1:
+                if attempt >= 1 or not allow_wait:
                     raise WeatherProviderUnavailable(
                         "Weather service rate limit reached. Please try again in about "
                         f"{int(delay)} seconds."
@@ -162,6 +169,18 @@ def fetch_weather_forecast(params):
 def round_coord(lat, lon):
     """~7-mile weather grid: one forecast serves nearby checkpoints and cells."""
     return (round(float(lat), 1), round(float(lon), 1))
+
+
+def validate_coordinate(lat, lon, label="Coordinate"):
+    """Finite, in-range coordinate pair; anything else is bad input."""
+    try:
+        lat = float(lat)
+        lon = float(lon)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} must be a latitude and longitude pair.") from exc
+    if not (math.isfinite(lat) and math.isfinite(lon)) or abs(lat) > 90 or abs(lon) > 180:
+        raise ValueError(f"{label} is outside the valid latitude/longitude range.")
+    return lat, lon
 
 
 def forecast_cache_key(lat, lon):
@@ -239,7 +258,7 @@ def get_forecasts(coords):
             "precipitation_unit": "inch",
             "timezone": "UTC",
             "forecast_days": 7,
-        })
+        }, allow_wait=(start == 0))
         forecasts = forecast if isinstance(forecast, list) else [forecast]
         if len(forecasts) != len(batch):
             raise WeatherProviderUnavailable(WEATHER_UNAVAILABLE_MESSAGE)

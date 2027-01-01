@@ -59,11 +59,12 @@ bare hostnames and prefixes them with `https://`.) Render redeploys on change.
 ## 4. Verify
 
 - Open the Cloudflare Pages URL, enter origin/destination, and click Compare.
-- In browser DevTools → Network, `/api/plan-route/` and `/api/corridor/` should
-  return `200` from the Render API origin with no CORS errors.
+- In browser DevTools → Network, `/api/plan-route/` should return `200` from the
+  Render API origin with no CORS errors (the UI no longer calls `/api/corridor/`).
 - On Render's free plan the container sleeps after inactivity; the first
   request can take ~50 seconds to wake. The UI already pings `GET /` on page
-  load and shows a "Starting the server, please wait" message.
+  load and shows "Could not reach the routing service…" if the first compare
+  fails with a network error.
 
 ## Local development
 
@@ -90,5 +91,7 @@ remote API instead.
 - External APIs (Nominatim geocoding, OSRM demo routing, Open-Meteo weather) are
   free and need no keys, but the demo servers rate-limit heavy traffic. Set
   `ROUTING_API_URL` for production use.
-- Weather forecasts are cached in process memory (`LocMemCache`), so the cache
-  resets on each Render restart.
+- Weather forecasts are cached on disk (`FileBasedCache` in
+  `/tmp/weather-forecast-cache`, `WEATHER_CACHE_DIR` to move it), shared by every
+  worker; a fresh container starts cold and `manage.py prewarm` refills the demo
+  trips.

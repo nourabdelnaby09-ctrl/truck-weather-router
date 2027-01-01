@@ -155,7 +155,7 @@ class RoutingUnitTests(SimpleTestCase):
             sample_route(distance_meters, 3600),
             sample_route(distance_meters + 1000, 3700, offset_lat=0.5),
         ])
-        get_weather.side_effect = lambda params: weather_response(
+        get_weather.side_effect = lambda params, **kwargs: weather_response(
             count=len(params["latitude"].split(","))
         )
 
@@ -232,7 +232,7 @@ class RoutingUnitTests(SimpleTestCase):
         geocode.side_effect = [[0, 0, "Origin"], [0, 1, "Destination"]]
         distance_meters = haversine_miles([0, 0], [0, 1]) * 1609.344
         get_route.return_value = route_response([sample_route(distance_meters)])
-        get_weather.side_effect = lambda params: weather_response(
+        get_weather.side_effect = lambda params, **kwargs: weather_response(
             count=len(params["latitude"].split(","))
         )
         response = Client().post(
@@ -304,6 +304,102 @@ class RoutingUnitTests(SimpleTestCase):
             cache.set(f"probe:{index}", {"value": index}, 60)
         kept = sum(1 for index in range(400) if cache.get(f"probe:{index}") is not None)
         self.assertEqual(kept, 400)
+
+    @patch("routing.services.time.sleep")
+    @patch("routing.services.requests.get")
+    def test_only_the_first_batch_waits_for_a_rate_limit_window(self, get, sleep):
+        from routing.services import get_forecasts
+
+        class Limited:
+            headers = {"X-RateLimit-Reset": str(int(datetime.now(timezone.utc).timestamp()) + 5)}
+            status_code = 429
+
+            def raise_for_status(self):
+                raise requests.HTTPError("429", response=self)
+
+        class Ok:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return weather_response(count=300)
+
+        # 301 distinct coordinates span two batches; the second must not sleep.
+        coords = [(30 + index * 0.1, -90) for index in range(301)]
+        get.side_effect = [Limited(), Ok(), Limited()]
+        with self.assertRaises(WeatherProviderUnavailable):
+            get_forecasts(coords)
+        self.assertEqual(get.call_count, 3)
+        sleep.assert_called_once()
+
+    def test_heatmap_rejects_coordinates_outside_the_valid_range(self):
+        for point in (
+            {"lat": 95, "lon": 0},
+            {"lat": 0, "lon": 200},
+            {"lat": 1e300, "lon": 1e300},
+            {"lat": "north", "lon": 0},
+            {"lat": float("nan"), "lon": 0},
+        ):
+            response = Client().post(
+                "/api/heatmap/",
+                data={
+                    "forecastHour": 0,
+                    "loadWeight": 35000,
+                    "routes": [{"id": 1, "checkpoints": [
+                        {**point, "arrival": "2026-01-01T10:00:00+00:00"},
+                    ]}],
+                },
+                content_type="application/json",
+            )
+            self.assertEqual(response.status_code, 400, point)
+
+    def test_heatmap_caps_distinct_locations_per_request(self):
+        def checkpoints(lon):
+            return [
+                {"lat": 30 + index * 0.1, "lon": lon, "arrival": "2026-01-01T10:00:00+00:00"}
+                for index in range(400)
+            ]
+
+        response = Client().post(
+            "/api/heatmap/",
+            data={
+                "forecastHour": 0,
+                "loadWeight": 35000,
+                "routes": [
+                    {"id": 1, "checkpoints": checkpoints(-90)},
+                    {"id": 2, "checkpoints": checkpoints(-80)},
+                ],
+            },
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("600", response.json()["error"])
+
+    def test_corridor_rejects_coordinates_outside_the_valid_range(self):
+        for geometry in ([[0, 95], [1, 96]], [[200, 0], [201, 1]], [[0, 1e300], [0, 1e300]]):
+            response = Client().post(
+                "/api/corridor/",
+                data={
+                    "loadWeight": 35000,
+                    "departure": "2026-01-01T10:00:00Z",
+                    "geometry": geometry,
+                },
+                content_type="application/json",
+            )
+            self.assertEqual(response.status_code, 400, geometry)
+
+    def test_corridor_rejects_a_bounding_box_that_spans_the_globe(self):
+        response = Client().post(
+            "/api/corridor/",
+            data={
+                "loadWeight": 35000,
+                "departure": "2026-01-01T10:00:00Z",
+                "geometry": [[-180, -85], [180, 85]],
+            },
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("too large", response.json()["error"])
 
     @patch("routing.services.fetch_weather_forecast")
     @patch("routing.views.requests.get")
@@ -380,7 +476,7 @@ class RoutingUnitTests(SimpleTestCase):
 
     @patch("routing.services.fetch_weather_forecast")
     def test_corridor_returns_all_49_hours_without_truncating_cells(self, get_weather):
-        def fake_fetch(params):
+        def fake_fetch(params, **kwargs):
             lats = [float(v) for v in params["latitude"].split(",")]
             hourly = {
                 "time": [(datetime(2026, 1, 1, 0, tzinfo=timezone.utc) + timedelta(hours=h)).isoformat()
