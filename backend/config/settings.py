@@ -49,11 +49,40 @@ ROUTING_API_URL = os.getenv(
     "ROUTING_API_URL",
     "https://router.project-osrm.org/route/v1/driving",
 ).rstrip("/")
+
+
+def _weather_cache_location():
+    """Writable directory for the forecast cache, or None to stay in memory.
+
+    The forecast cache has to outlive a worker restart and be shared by every
+    worker, otherwise each cold start re-fetches a whole trip from the weather
+    service. A read-only filesystem falls back to the in-memory cache rather
+    than breaking startup.
+    """
+    location = os.getenv("WEATHER_CACHE_DIR", "/tmp/weather-forecast-cache")
+    try:
+        os.makedirs(location, exist_ok=True)
+        probe = os.path.join(location, ".writable")
+        with open(probe, "w", encoding="utf-8") as handle:
+            handle.write("ok")
+        os.remove(probe)
+    except OSError:
+        return None
+    return location
+
+
+_WEATHER_CACHE_DIR = _weather_cache_location()
 CACHES = {
     "default": {
-        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
-        "LOCATION": "weather-forecast-cache",
+        "BACKEND": (
+            "django.core.cache.backends.filebased.FileBasedCache"
+            if _WEATHER_CACHE_DIR
+            else "django.core.cache.backends.locmem.LocMemCache"
+        ),
+        "LOCATION": _WEATHER_CACHE_DIR or "weather-forecast-cache",
         "TIMEOUT": 60 * 60,
-        "MAX_ENTRIES": 20000,
+        # MAX_ENTRIES belongs in OPTIONS: at the top level the backends ignore it
+        # and cull a shared forecast cache at their 300-entry default.
+        "OPTIONS": {"MAX_ENTRIES": 20000},
     }
 }

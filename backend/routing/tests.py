@@ -269,6 +269,42 @@ class RoutingUnitTests(SimpleTestCase):
         self.assertEqual(get.call_count, 2)
         sleep.assert_called_once_with(0.25)
 
+    @patch("routing.services.time.sleep")
+    @patch("routing.services.requests.get")
+    def test_weather_rate_limit_waits_once_then_reports_the_window(self, get, sleep):
+        from routing.services import get_forecasts
+
+        class Limited:
+            headers = {
+                "X-RateLimit-Reset": str(int(datetime.now(timezone.utc).timestamp()) + 30)
+            }
+            status_code = 429
+
+            def raise_for_status(self):
+                raise requests.HTTPError("429", response=self)
+
+        get.side_effect = [Limited(), Limited()]
+        with self.assertRaises(WeatherProviderUnavailable) as caught:
+            get_forecasts([(41.8, -87.6)])
+        self.assertEqual(get.call_count, 2)
+        sleep.assert_called_once()
+        self.assertIn("rate limit", str(caught.exception))
+        self.assertIn("seconds", str(caught.exception))
+
+    def test_weather_cache_falls_back_to_memory_when_the_directory_is_unusable(self):
+        from config import settings as settings_module
+
+        with patch.dict("os.environ", {"WEATHER_CACHE_DIR": "/dev/null/weather-cache"}):
+            self.assertIsNone(settings_module._weather_cache_location())
+
+    def test_forecast_cache_survives_more_than_the_backend_default_entries(self):
+        # The backends cull at 300 entries unless MAX_ENTRIES is set in OPTIONS;
+        # a shared forecast cache that culls mid-trip re-fetches the whole trip.
+        for index in range(400):
+            cache.set(f"probe:{index}", {"value": index}, 60)
+        kept = sum(1 for index in range(400) if cache.get(f"probe:{index}") is not None)
+        self.assertEqual(kept, 400)
+
     @patch("routing.services.fetch_weather_forecast")
     @patch("routing.views.requests.get")
     @patch("routing.views.geocode")
