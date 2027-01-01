@@ -396,14 +396,14 @@ def _cells_for_step(route_points, radius_miles, step_deg):
     return cells
 
 
-def corridor_cells(geometry, radius_miles=25, limit=500):
+def corridor_cells(geometry, radius_miles=25, limit=80):
     """Adaptive grid within `radius_miles` of a route, never truncating the north."""
     route_points = [(float(point[1]), float(point[0])) for point in geometry]
     if not route_points:
         return []
     # Open-Meteo counts every location as a call (600/min on the free tier), so the
-    # grid starts at 0.5 deg (~35 mi) and coarsens further on long trips instead of
-    # cutting cells off.
+    # grid starts at 0.5 deg (~35 mi) and coarsens on long trips until it fits `limit`
+    # instead of cutting cells off. Short trips never reach the coarser steps.
     for step_deg in (0.5, 0.75, 1.0, 1.5):
         cells = _cells_for_step(route_points, radius_miles, step_deg)
         if len(cells) <= limit:
@@ -411,7 +411,7 @@ def corridor_cells(geometry, radius_miles=25, limit=500):
     return cells
 
 
-def corridor_cells_for(geometries, radius_miles=25, limit=500):
+def corridor_cells_for(geometries, radius_miles=25, limit=80):
     """Corridor cells for several routes, in the same order as the geometries."""
     return [corridor_cells(geometry, radius_miles=radius_miles, limit=limit) for geometry in geometries]
 
@@ -432,7 +432,7 @@ def corridor_grids_from_cells(cells_by_route, departure, load_lbs):
     ]
 
 
-def corridor_risk_grids(geometries, departure, load_lbs, radius_miles=25, limit=500):
+def corridor_risk_grids(geometries, departure, load_lbs, radius_miles=25, limit=80):
     return corridor_grids_from_cells(
         corridor_cells_for(geometries, radius_miles=radius_miles, limit=limit),
         departure,
@@ -440,7 +440,7 @@ def corridor_risk_grids(geometries, departure, load_lbs, radius_miles=25, limit=
     )
 
 
-def corridor_risk_grid(geometry, departure, load_lbs, radius_miles=25, limit=500):
+def corridor_risk_grid(geometry, departure, load_lbs, radius_miles=25, limit=80):
     """All 49 hourly risk grids for one corridor."""
     return corridor_risk_grids([geometry], departure, load_lbs, radius_miles, limit)[0]
 

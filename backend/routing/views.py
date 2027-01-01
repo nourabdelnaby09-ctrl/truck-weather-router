@@ -196,8 +196,9 @@ def plan_route(request):
         }
         if len(results) < 3:
             response["routeCountNote"] = (
-                f"Only {len(results)} sufficiently different, reasonable route"
-                f"{'' if len(results) == 1 else 's'} exist for this trip."
+                f"Only {len(results)} sufficiently different, reasonable "
+                f"route{'' if len(results) == 1 else 's'} "
+                f"{'exists' if len(results) == 1 else 'exist'} for this trip."
             )
         return JsonResponse(response)
     except ForecastOutOfRange as exc:

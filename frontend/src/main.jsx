@@ -422,6 +422,7 @@ function App() {
   const [data, setData] = useState(null);
   const [selectedRouteId, setSelectedRouteId] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [slow, setSlow] = useState(false);
   const [error, setError] = useState("");
   const [pickerTarget, setPickerTarget] = useState("origin");
   const [stateQuery, setStateQuery] = useState("");
@@ -480,7 +481,11 @@ function App() {
   async function submit(event) {
     event.preventDefault();
     setLoading(true);
+    setSlow(false);
     setError("");
+    // Long trips query the weather service for hundreds of points; say so instead of
+    // leaving a silent spinner.
+    const slowTimer = setTimeout(() => setSlow(true), 12000);
     try {
       const departureIso = new Date(form.departure).toISOString();
       const response = await fetch(`${API_URL}/api/plan-route/`, {
@@ -488,8 +493,19 @@ function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...form, departure: departureIso }),
       });
-      const payload = await response.json();
-      if (!response.ok) throw new Error(payload.error || "Unable to plan route");
+      // A worker timeout or a proxy error answers with HTML, so never assume JSON.
+      let payload = null;
+      try {
+        payload = await response.json();
+      } catch {
+        payload = null;
+      }
+      if (!response.ok) {
+        throw new Error(payload?.error || (response.status >= 500
+          ? "The routing service failed while planning this trip. Try again, or pick a larger checkpoint interval."
+          : `The routing service rejected the request (HTTP ${response.status}).`));
+      }
+      if (!payload) throw new Error("The routing service returned an unreadable response. Try again.");
       setData(payload);
       setSelectedRouteId(payload.routes.find((route) => route.recommended)?.id ?? payload.routes[0]?.id ?? null);
       setForecastHour(0);
@@ -498,10 +514,12 @@ function App() {
       setRevealKey((key) => key + 1);
     } catch (err) {
       setError(err instanceof TypeError
-        ? "Starting the server, please wait a moment and try again."
+        ? "Could not reach the routing service. It may be starting up, or this trip took too long — wait a moment and try again."
         : err.message);
     } finally {
+      clearTimeout(slowTimer);
       setLoading(false);
+      setSlow(false);
     }
   }
 
@@ -719,6 +737,11 @@ function App() {
               {loading ? "Analyzing routes…" : "Compare routes"}
             </button>
             {error && <p className="error">{error}</p>}
+            {slow && !error && (
+              <p className="form-hint">
+                Long trips take longer — weather is fetched for every checkpoint and corridor cell.
+              </p>
+            )}
           </form>
 
           {activeRoutes.length > 0 && (

@@ -101,6 +101,7 @@ fieldset button.active { border-color: #2f66d0; background: #edf3fd; color: #235
 .demo-button:focus-visible { outline: 3px solid #f1c2bd; outline-offset: 2px; }
 .demo-note { margin: -7px 0 0; color: #718096; font-size: 10px; line-height: 1.4; }
 .error { color: #b42318; font-size: 12px; }
+.form-hint { margin: 6px 0 0; color: #718096; font-size: 11px; line-height: 1.4; }
 
 .route-list { display: grid; gap: 9px; margin-top: 18px; }
 .route-list .route-card {
@@ -606,6 +607,7 @@ fieldset button {
 fieldset button.active { border-color: #4d78c6; background: #1b3e7a; color: #fff; }
 .primary { background: #2f6df0; color: #fff; }
 .error { color: #ff9b9b; }
+.form-hint { color: #9bb6e2; }
 .demo-button {
   border-color: #2c4a7f;
   background: #102952;
