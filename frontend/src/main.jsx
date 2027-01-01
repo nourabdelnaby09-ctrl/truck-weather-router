@@ -539,7 +539,10 @@ function App() {
       let payload = null;
       try {
         payload = await response.json();
-      } catch {
+      } catch (parseError) {
+        // A deadline that lands while the body is still arriving must not be
+        // reported as an unreadable response.
+        if (parseError?.name === "AbortError") throw parseError;
         payload = null;
       }
       if (!response.ok) {

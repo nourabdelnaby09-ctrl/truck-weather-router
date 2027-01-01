@@ -12,6 +12,9 @@ from django.views.decorators.http import require_POST
 from . import services
 from .services import (
     FORECAST_HOURS,
+    MAX_CORRIDOR_POINTS,
+    MAX_CORRIDOR_SPAN,
+    MAX_LOCATIONS_PER_REQUEST,
     RISK_LEVELS,
     ForecastOutOfRange,
     WEATHER_UNAVAILABLE_MESSAGE,
@@ -24,9 +27,11 @@ from .services import (
     get_forecasts,
     interpolate_geometry,
     parse_datetime,
+    round_coord,
     select_distinct_routes,
     simplify_geometry,
     summarize_roads,
+    validate_coordinate,
 )
 
 # Re-exported for existing callers/tests.
@@ -233,11 +238,27 @@ def heatmap(request):
         if not isinstance(routes, list) or len(routes) > 3:
             raise ValueError("routes must be a list of at most three routes.")
 
-        forecast_routes = []
+        # Validate and cap client-supplied coordinates before any weather call: one
+        # anonymous request must not be able to spend the whole 600-per-minute
+        # window or to fill the shared forecast cache.
+        seen = set()
         for route in routes:
             points = route["checkpoints"]
             if not isinstance(points, list) or len(points) > 500:
                 raise ValueError("Each route must contain a list of at most 500 checkpoints.")
+            for point in points:
+                if not isinstance(point, dict):
+                    raise ValueError("Each checkpoint must be an object with lat and lon.")
+                lat, lon = validate_coordinate(point.get("lat"), point.get("lon"), "Checkpoint")
+                seen.add(round_coord(lat, lon))
+        if len(seen) > MAX_LOCATIONS_PER_REQUEST:
+            raise ValueError(
+                f"A request may cover at most {MAX_LOCATIONS_PER_REQUEST} distinct locations."
+            )
+
+        forecast_routes = []
+        for route in routes:
+            points = route["checkpoints"]
             forecast_routes.append({
                 "id": route["id"],
                 "checkpoints": checkpoint_weather(points, load_lbs, forecast_hour),
@@ -261,6 +282,21 @@ def corridor(request):
         geometry = body["geometry"]
         if not isinstance(geometry, list) or len(geometry) < 2:
             raise ValueError("geometry must be a GeoJSON coordinate array.")
+        if len(geometry) > MAX_CORRIDOR_POINTS:
+            raise ValueError(f"geometry must contain at most {MAX_CORRIDOR_POINTS} points.")
+        # The grid is enumerated over the geometry's bounding box, so an unchecked
+        # box is unbounded work: validate every point and cap the span.
+        lats = []
+        lons = []
+        for point in geometry:
+            if not isinstance(point, (list, tuple)) or len(point) != 2:
+                raise ValueError("Each geometry point must be a [longitude, latitude] pair.")
+            lat, lon = validate_coordinate(point[1], point[0], "Geometry point")
+            lats.append(lat)
+            lons.append(lon)
+        if (max(lats) - min(lats) > MAX_CORRIDOR_SPAN[0]
+                or max(lons) - min(lons) > MAX_CORRIDOR_SPAN[1]):
+            raise ValueError("geometry covers too large an area for one corridor request.")
         departure = parse_datetime(body["departure"])
         # The browser sends a simplified line; simplify again defensively.
         cells = corridor_risk_grid(

@@ -1,4 +1,5 @@
 import os
+import tempfile
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -62,10 +63,10 @@ def _weather_cache_location():
     location = os.getenv("WEATHER_CACHE_DIR", "/tmp/weather-forecast-cache")
     try:
         os.makedirs(location, exist_ok=True)
-        probe = os.path.join(location, ".writable")
-        with open(probe, "w", encoding="utf-8") as handle:
-            handle.write("ok")
-        os.remove(probe)
+        # A unique probe file: the prewarm child and Gunicorn can start together,
+        # and a shared name would make the loser look unwritable.
+        with tempfile.NamedTemporaryFile(dir=location, prefix=".writable-") as handle:
+            handle.write(b"ok")
     except OSError:
         return None
     return location
