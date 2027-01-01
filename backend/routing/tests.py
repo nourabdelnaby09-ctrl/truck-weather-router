@@ -21,6 +21,7 @@ from .services import (
     summarize_roads,
     weather_at,
 )
+from .views import _fetch_routes
 
 HOURLY = {
     "time": [(datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(hours=h)).isoformat()
@@ -60,6 +61,30 @@ def sample_route(distance_meters, duration=3600, offset_lat=0.0):
 class RoutingUnitTests(SimpleTestCase):
     def setUp(self):
         cache.clear()
+
+    @patch("routing.views.requests.get")
+    def test_unroutable_candidate_is_skipped_instead_of_failing(self, get_route):
+        unroutable = requests.Response()
+        unroutable.status_code = 400
+        unroutable.url = "https://router.project-osrm.org/route/v1/driving/0,0;1,1"
+        get_route.side_effect = [unroutable, route_response([sample_route(160934)])]
+        routes = _fetch_routes([[(0, 0), (1, 1)], [(0, 0), (0.5, 0.5), (1, 1)]])
+        self.assertEqual(len(routes), 1)
+        self.assertEqual(get_route.call_count, 2)
+
+    @patch("routing.views.requests.get")
+    def test_every_candidate_unroutable_reports_no_routes(self, get_route):
+        unroutable = requests.Response()
+        unroutable.status_code = 400
+        unroutable.url = "https://router.project-osrm.org/route/v1/driving/0,0;1,1"
+        get_route.side_effect = [unroutable, unroutable, unroutable]
+        with self.assertRaises(ValueError):
+            _fetch_routes([
+                [(0, 0), (1, 1)],
+                [(0, 0), (0.5, 0.5), (1, 1)],
+                [(0, 0), (0.6, 0.6), (1, 1)],
+            ])
+        self.assertEqual(get_route.call_count, 3)
 
     def tearDown(self):
         cache.clear()
