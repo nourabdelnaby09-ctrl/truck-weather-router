@@ -9,7 +9,7 @@ A React + Django decision tool that compares up to three genuinely different dri
 - **Live app:** https://truck-weather-frontend-production.up.railway.app
 - **Live API:** https://truck-weather-api-production.up.railway.app (`GET /` → `{"status":"ok"}`)
 - **Source:** https://github.com/nourabdelnaby09-ctrl/truck-weather-router
-- **Walkthrough (Loom, 8 min):** https://www.loom.com/share/84dbbd1016a542e1ba0225eec82eff7d
+- **Walkthrough (Loom, 8.5 min):** https://www.loom.com/share/05127aea55b7402bbaee7d88b0fcc8b9
 - **Alternative deployment guide:** [DEPLOY_CLOUDFLARE.md](DEPLOY_CLOUDFLARE.md)
 
 ---
