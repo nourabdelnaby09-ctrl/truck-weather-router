@@ -338,10 +338,10 @@ const RouteLine = memo(function RouteLine({ route, isSelected, onSelect, order }
   );
 });
 
-// Checkpoint markers appear in distance order; permanent labels are limited to
-// high-risk points and the active (hovered/clicked) point to avoid clutter.
+// Checkpoint markers appear in distance order; every checkpoint carries its own
+// permanent label with the readings of the weather layers that are switched on.
 const CheckpointMarker = memo(function CheckpointMarker({
-  point, index, delay, showLabel, mapLayers, onActivate, showRaw, forecastLabel,
+  point, delay, mapLayers, showRaw, forecastLabel,
 }) {
   const markerRef = useRef(null);
   const tooltipRef = useRef(null);
@@ -364,7 +364,7 @@ const CheckpointMarker = memo(function CheckpointMarker({
     };
     frame = window.requestAnimationFrame(configure);
     return () => window.cancelAnimationFrame(frame);
-  }, [delay, showLabel, labels.length]);
+  }, [delay, labels.length]);
 
   return (
     <CircleMarker
@@ -378,13 +378,8 @@ const CheckpointMarker = memo(function CheckpointMarker({
         fillOpacity: 0.9,
         weight: icing ? 3 : 2,
       }}
-      eventHandlers={{
-        mouseover: () => onActivate(index),
-        click: () => onActivate(index),
-        mouseout: () => onActivate(null),
-      }}
     >
-      {showRaw && showLabel && labels.length > 0 && (
+      {showRaw && labels.length > 0 && (
         <Tooltip
           ref={tooltipRef}
           permanent
@@ -392,7 +387,9 @@ const CheckpointMarker = memo(function CheckpointMarker({
           offset={[0, -8]}
           className="checkpoint-label reveal-fade"
         >
-          {labels.join(" · ")}
+          {labels.map((label) => (
+            <span key={label} className="checkpoint-label-line">{label}</span>
+          ))}
         </Tooltip>
       )}
       <Popup>
@@ -433,7 +430,6 @@ function App() {
   const [submittedLoad, setSubmittedLoad] = useState(0);
   const [forecastHour, setForecastHour] = useState(0);
   const [lockedDeparture, setLockedDeparture] = useState("");
-  const [activeCheckpoint, setActiveCheckpoint] = useState(null);
   const [revealKey, setRevealKey] = useState(0);
   const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
   const drawerRef = useRef(null);
@@ -499,7 +495,6 @@ function App() {
       setForecastHour(0);
       setLockedDeparture(departureIso);
       setSubmittedLoad(Number(form.loadWeight) || 0);
-      setActiveCheckpoint(null);
       setRevealKey((key) => key + 1);
     } catch (err) {
       setError(err instanceof TypeError
@@ -803,16 +798,8 @@ function App() {
               <CheckpointMarker
                 key={`${revealKey}-${selectedRoute.id}-${index}`}
                 point={point}
-                index={index}
                 delay={staggerDelay(index, REVEAL.checkpointStep, REVEAL.checkpointBase, REVEAL.checkpointCap)}
-                showLabel={
-                  activeCheckpoint === index
-                  || point.risk === "Severe"
-                  || point.risk === "High"
-                  || point.risk === "No Travel"
-                }
                 mapLayers={mapLayers}
-                onActivate={setActiveCheckpoint}
                 showRaw={forecastHour === 0}
                 forecastLabel={`Forecast +${forecastHour} h: ${formatArrival(new Date(new Date(lockedDeparture).getTime() + forecastHour * 3600000), true)}`}
               />

@@ -251,6 +251,7 @@ fieldset button.active { border-color: #2f66d0; background: #edf3fd; color: #235
   white-space: nowrap;
 }
 .checkpoint-label::before { display: none !important; }
+.checkpoint-label-line { display: block; }
 .demo-marker-label {
   border: 1px solid #7a1f25 !important;
   border-radius: 9px !important;
