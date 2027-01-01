@@ -53,13 +53,22 @@ def _fetch_routes(route_requests):
             headers={"User-Agent": "TruckWeatherRouter/1.0"},
             timeout=20,
         )
-        response.raise_for_status()
+        try:
+            response.raise_for_status()
+        except requests.HTTPError as exc:
+            # OSRM answers 400 when it cannot connect the points (an island, or a
+            # detour waypoint that fell in water): keep the candidates that worked
+            # instead of failing the whole comparison. Provider outages still raise.
+            status = exc.response.status_code if exc.response is not None else None
+            if status != 400:
+                raise
+            continue
         candidates.extend(response.json().get("routes", []))
         chosen = select_distinct_routes(candidates)
         if len(chosen) == 3:
             break
     if not chosen:
-        raise ValueError("No routes found.")
+        raise ValueError("No drivable route found between these places.")
     return chosen
 
 
