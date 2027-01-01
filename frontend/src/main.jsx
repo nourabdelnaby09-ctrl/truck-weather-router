@@ -31,12 +31,16 @@ const US_STATES = [
   "West Virginia", "Wisconsin", "Wyoming",
 ];
 
-let radarTimestampCache = null;
-let radarTimestampRequest = null;
+let radarFrameCache = null;
+let radarFrameRequest = null;
+const RADAR_HOST_FALLBACK = "https://tilecache.rainviewer.com";
+// The six map layers are exclusive: picking one shows that layer alone.
+const EXCLUSIVE_LAYERS = ["weather", "temp", "wind", "rain", "snow", "elevation"];
 
-function fetchRadarTimestamp() {
-  if (!radarTimestampRequest) {
-    radarTimestampRequest = fetch("https://api.rainviewer.com/public/weather-maps.json")
+function fetchRadarFrame() {
+  if (radarFrameCache) return Promise.resolve(radarFrameCache);
+  if (!radarFrameRequest) {
+    radarFrameRequest = fetch("https://api.rainviewer.com/public/weather-maps.json")
       .then((response) => {
         if (!response.ok) throw new Error("Radar unavailable");
         return response.json();
@@ -47,12 +51,21 @@ function fetchRadarTimestamp() {
         const newest = past.reduce((latest, frame) => (
           Number(frame.time) > Number(latest.time) ? frame : latest
         ));
-        if (!Number.isFinite(Number(newest.time))) throw new Error("Radar unavailable");
-        radarTimestampCache = newest.time;
-        return radarTimestampCache;
+        // RainViewer serves tiles from a hashed frame path, not from the timestamp:
+        // /v2/radar/{time} answers 410 Gone with an HTML body the browser blocks.
+        if (typeof newest?.path !== "string" || !newest.path) throw new Error("Radar unavailable");
+        radarFrameCache = {
+          host: typeof data.host === "string" && data.host ? data.host : RADAR_HOST_FALLBACK,
+          path: newest.path,
+        };
+        return radarFrameCache;
+      })
+      .catch((error) => {
+        radarFrameRequest = null; // let the next click retry instead of replaying the failure
+        throw error;
       });
   }
-  return radarTimestampCache ? Promise.resolve(radarTimestampCache) : radarTimestampRequest;
+  return radarFrameRequest;
 }
 
 function formatCheckpointLabels(point, mapLayers) {
@@ -445,7 +458,7 @@ function App() {
     alerts: false,
     legend: false,
   });
-  const [radarTimestamp, setRadarTimestamp] = useState(radarTimestampCache);
+  const [radarFrame, setRadarFrame] = useState(radarFrameCache);
   const [radarLoading, setRadarLoading] = useState(false);
   const [radarError, setRadarError] = useState("");
   const previewTime = new Date(
@@ -466,16 +479,40 @@ function App() {
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [mobileToolsOpen]);
 
+  function setExclusiveLayer(key, on) {
+    setMapLayers((current) => {
+      const next = { ...current, [key]: on };
+      if (on) {
+        EXCLUSIVE_LAYERS.forEach((other) => {
+          if (other !== key) next[other] = false;
+        });
+      }
+      return next;
+    });
+  }
+
   function toggleLayer(key) {
-    if (key === "weather" && !mapLayers.weather && !radarTimestamp) {
+    // Alerts and Legend are popovers, not layers, so they stay independent.
+    if (!EXCLUSIVE_LAYERS.includes(key)) {
+      setMapLayers((current) => ({ ...current, [key]: !current[key] }));
+      return;
+    }
+    const turnOn = !mapLayers[key];
+    if (key === "weather" && turnOn && !radarFrame) {
+      // The chip only lights up once a frame is ready, so it never looks active
+      // while nothing is drawn.
       setRadarLoading(true);
       setRadarError("");
-      fetchRadarTimestamp()
-        .then((timestamp) => setRadarTimestamp(timestamp))
+      fetchRadarFrame()
+        .then((frame) => {
+          setRadarFrame(frame);
+          setExclusiveLayer("weather", true);
+        })
         .catch(() => setRadarError("Radar unavailable"))
         .finally(() => setRadarLoading(false));
+      return;
     }
-    setMapLayers((current) => ({ ...current, [key]: !current[key] }));
+    setExclusiveLayer(key, turnOn);
   }
 
   async function submit(event) {
@@ -797,9 +834,9 @@ function App() {
               noWrap
             />
             <WorldZoomLimit />
-            {mapLayers.weather && radarTimestamp && (
+            {mapLayers.weather && radarFrame && (
               <TileLayer
-                url={`https://tilecache.rainviewer.com/v2/radar/${radarTimestamp}/256/{z}/{x}/{y}/2/1_1.png`}
+                url={`${radarFrame.host}${radarFrame.path}/256/{z}/{x}/{y}/2/1_1.png`}
                 opacity={0.55}
                 zIndex={2}
                 maxNativeZoom={7}
