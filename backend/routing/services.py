@@ -99,6 +99,29 @@ def risk_code(level):
     return RISK_CODES.get(level, UNKNOWN_RISK_CODE)
 
 
+def _rate_limit_delay(response, attempt):
+    """Seconds to wait before retrying a rate-limited Open-Meteo request.
+
+    The free tier allows 600 locations per minute and reports the end of the
+    current window in `X-RateLimit-Reset` (epoch seconds), so waiting for that
+    window beats guessing a backoff.
+    """
+    headers = getattr(response, "headers", None) or {}
+    reset = headers.get("X-RateLimit-Reset")
+    if reset:
+        try:
+            return min(65.0, max(1.0, float(reset) - time.time() + 1.0))
+        except (TypeError, ValueError):
+            pass
+    retry_after = headers.get("Retry-After")
+    if retry_after:
+        try:
+            return min(65.0, max(1.0, float(retry_after)))
+        except (TypeError, ValueError):
+            pass
+    return (2.0, 15.0)[min(attempt, 1)]
+
+
 def fetch_weather_forecast(params):
     """One Open-Meteo call, retried on rate limits and transient provider errors."""
     for attempt in range(3):
@@ -117,19 +140,12 @@ def fetch_weather_forecast(params):
         except requests.HTTPError as exc:
             status = exc.response.status_code if exc.response is not None else 0
             if status == 429:
+                delay = _rate_limit_delay(exc.response, attempt)
                 if attempt == 2:
                     raise WeatherProviderUnavailable(
-                        "Weather service rate limit reached. Please try again in a minute."
+                        "Weather service rate limit reached. Please try again in about "
+                        f"{int(delay)} seconds."
                     ) from exc
-                # The free tier counts every location as a call, so a busy minute
-                # clears within seconds; honour Retry-After when it is sent.
-                delay = (2.0, 6.0)[attempt]
-                headers = getattr(exc.response, "headers", None) or {}
-                if headers.get("Retry-After"):
-                    try:
-                        delay = min(8.0, max(delay, float(headers["Retry-After"])))
-                    except ValueError:
-                        pass
                 time.sleep(delay)
                 continue
             if status >= 500 and attempt == 0:
