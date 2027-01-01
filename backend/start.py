@@ -17,5 +17,8 @@ port = os.environ.get("PORT", "8000")
 os.chdir(BACKEND)
 os.execvp(
     sys.executable,
-    [sys.executable, "-m", "gunicorn", "--bind", f"0.0.0.0:{port}", "config.wsgi:application"],
+    # Long trips fetch weather for hundreds of checkpoints and corridor cells, which
+    # can outlast Gunicorn's 30 s default; a killed worker drops the request instead
+    # of answering it.
+    [sys.executable, "-m", "gunicorn", "--bind", f"0.0.0.0:{port}", "--timeout", "240", "config.wsgi:application"],
 )

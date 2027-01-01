@@ -73,7 +73,7 @@ Tests: `npm test` (vitest, `src/lib/*.test.js`) and `python backend/manage.py te
 - Geocoding is **US-only** (`countrycodes=us`), which is why the picker offers the 50 states + DC. Origin and destination must be different places.
 - **Missing weather is "Unknown"**, never "Low" (ranked above Moderate). It contributes its risk weight to the average but not to Severe or High miles.
 - Full 7-day hourly forecasts are cached **1 hour per rounded coordinate** (LocMemCache, `MAX_ENTRIES=20000`), so all 48 slider hours come from that cache after one batched fetch. Cache is lost on restart.
-- The corridor grid uses a step chosen from 0.25°–1.5° so it stays within 500 cells without cutting off any part of the route; cells are within 25 mi of the simplified route.
+- The corridor grid uses a step chosen from 0.5°–1.5° so each route stays within 80 cells without cutting off any part of the route; cells are within 25 mi of the simplified route. The cap keeps a whole comparison inside one Open-Meteo rate-limit window (600 locations per minute), so long trips do not stall on retries.
 - The optional radar tile layer is off by default and enabled from the "Radar" button in the weather toolbar.
 
 ---
