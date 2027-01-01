@@ -123,7 +123,12 @@ def _rate_limit_delay(response, attempt):
 
 
 def fetch_weather_forecast(params):
-    """One Open-Meteo call, retried on rate limits and transient provider errors."""
+    """One Open-Meteo call, retried once on a rate limit and on transient errors.
+
+    A rate limit waits for the provider's own reset window at most once: a second
+    429 answers with the remaining wait instead of holding the request open for
+    minutes, which the browser would only experience as a hang.
+    """
     for attempt in range(3):
         try:
             response = requests.get(
@@ -141,7 +146,7 @@ def fetch_weather_forecast(params):
             status = exc.response.status_code if exc.response is not None else 0
             if status == 429:
                 delay = _rate_limit_delay(exc.response, attempt)
-                if attempt == 2:
+                if attempt >= 1:
                     raise WeatherProviderUnavailable(
                         "Weather service rate limit reached. Please try again in about "
                         f"{int(delay)} seconds."

@@ -36,6 +36,8 @@ let radarFrameRequest = null;
 const RADAR_HOST_FALLBACK = "https://tilecache.rainviewer.com";
 // The six map layers are exclusive: picking one shows that layer alone.
 const EXCLUSIVE_LAYERS = ["weather", "temp", "wind", "rain", "snow", "elevation"];
+// A rate-limited weather service can outlast any sensible wait; stop spinning.
+const PLAN_TIMEOUT_MS = 90000;
 
 function fetchRadarFrame() {
   if (radarFrameCache) return Promise.resolve(radarFrameCache);
@@ -523,12 +525,15 @@ function App() {
     // Long trips query the weather service for hundreds of points; say so instead of
     // leaving a silent spinner.
     const slowTimer = setTimeout(() => setSlow(true), 12000);
+    const controller = new AbortController();
+    const abortTimer = setTimeout(() => controller.abort(), PLAN_TIMEOUT_MS);
     try {
       const departureIso = new Date(form.departure).toISOString();
       const response = await fetch(`${API_URL}/api/plan-route/`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...form, departure: departureIso }),
+        signal: controller.signal,
       });
       // A worker timeout or a proxy error answers with HTML, so never assume JSON.
       let payload = null;
@@ -550,11 +555,16 @@ function App() {
       setSubmittedLoad(Number(form.loadWeight) || 0);
       setRevealKey((key) => key + 1);
     } catch (err) {
-      setError(err instanceof TypeError
-        ? "Could not reach the routing service. It may be starting up, or this trip took too long — wait a moment and try again."
-        : err.message);
+      if (err?.name === "AbortError") {
+        setError("This is taking longer than usual — the weather service is rate-limited. Wait a minute, then press Compare routes again.");
+      } else if (err instanceof TypeError) {
+        setError("Could not reach the routing service. It may be starting up, or this trip took too long — wait a moment and try again.");
+      } else {
+        setError(err.message);
+      }
     } finally {
       clearTimeout(slowTimer);
+      clearTimeout(abortTimer);
       setLoading(false);
       setSlow(false);
     }
